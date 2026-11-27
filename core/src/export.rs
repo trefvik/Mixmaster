@@ -1,0 +1,332 @@
+//! Eksport: kjører hele filen gjennom kjeden og skriver WAV, AIFF, FLAC, MP3 eller AAC.
+//! Med loudness på måles resultatet i et første pass, slik at målet treffes nøyaktig i det andre.
+//! WAV og MP3 skrives direkte. AIFF, FLAC og AAC går via en midlertidig WAV og macOS sitt `afconvert`.
+
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{anyhow, bail, Result};
+use ebur128::{EbuR128, Mode};
+use mp3lame_encoder::{Bitrate, FlushNoGap, InterleavedPcm};
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::Analysis;
+use crate::chain::{Chain, HOP};
+use crate::params::{derive, Derived, Params};
+use crate::pcm::Pcm;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Report {
+    pub lufs: f64,
+    pub lra: f64,
+    pub true_peak_db: f64,
+    pub seconds: f64,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Wav,
+    Aiff,
+    Flac,
+    Mp3,
+    Aac,
+}
+
+/// Format og kvalitet for eksporten. `bits` gjelder WAV, AIFF og FLAC, `kbps` gjelder MP3 og AAC.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct Output {
+    pub format: Format,
+    pub bits: u16,
+    pub kbps: u32,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Output { format: Format::Wav, bits: 24, kbps: 320 }
+    }
+}
+
+impl Output {
+    pub fn extension(&self) -> &'static str {
+        match self.format {
+            Format::Wav => "wav",
+            Format::Aiff => "aiff",
+            Format::Flac => "flac",
+            Format::Mp3 => "mp3",
+            Format::Aac => "m4a",
+        }
+    }
+
+    /// Velger format ut fra filendelsen, med standard kvalitet.
+    pub fn from_path(path: &Path) -> Result<Self> {
+        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let format = match ext.as_str() {
+            "wav" => Format::Wav,
+            "aiff" | "aif" => Format::Aiff,
+            "flac" => Format::Flac,
+            "mp3" => Format::Mp3,
+            "m4a" => Format::Aac,
+            _ => bail!("ukjent filendelse «{ext}». Bruk wav, aiff, flac, mp3 eller m4a"),
+        };
+        Ok(Output { format, ..Output::default() })
+    }
+
+    fn check(&self) -> Result<()> {
+        match self.format {
+            Format::Wav | Format::Aiff | Format::Flac if !matches!(self.bits, 16 | 24) => bail!("{} bit støttes ikke. Velg 16 eller 24", self.bits),
+            Format::Mp3 | Format::Aac if !matches!(self.kbps, 192 | 256 | 320) => bail!("{} kbps støttes ikke. Velg 192, 256 eller 320", self.kbps),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Gjør om til heltall. 16 bit får TPDF-dither, så avrundingen blir jevn støy og ikke forvrengning.
+struct Quantizer {
+    bits: u16,
+    rng: u32,
+}
+
+impl Quantizer {
+    fn new(bits: u16) -> Self {
+        Quantizer { bits, rng: 0x9E37_79B9 }
+    }
+
+    fn uniform(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        (self.rng >> 8) as f32 / 16_777_216.0
+    }
+
+    fn sample(&mut self, v: f32) -> i32 {
+        if self.bits == 16 {
+            let dither = self.uniform() - self.uniform();
+            ((v * 32_767.0 + dither).round() as i32).clamp(-32_768, 32_767)
+        } else {
+            (v.clamp(-1.0, 1.0) * 8_388_607.0).round() as i32
+        }
+    }
+}
+
+/// Der lyden skrives mens kjeden kjører.
+enum Sink {
+    Wav { writer: hound::WavWriter<BufWriter<File>>, q: Quantizer },
+    Mp3 { enc: mp3lame_encoder::Encoder, file: File, buf: Vec<u8> },
+}
+
+impl Sink {
+    fn wav(path: &Path, sr: u32, bits: u16) -> Result<Self> {
+        let spec = hound::WavSpec { channels: 2, sample_rate: sr, bits_per_sample: bits, sample_format: hound::SampleFormat::Int };
+        Ok(Sink::Wav { writer: hound::WavWriter::create(path, spec)?, q: Quantizer::new(bits) })
+    }
+
+    fn mp3(path: &Path, sr: u32, kbps: u32) -> Result<Self> {
+        let brate = match kbps {
+            192 => Bitrate::Kbps192,
+            256 => Bitrate::Kbps256,
+            _ => Bitrate::Kbps320,
+        };
+        let mut b = mp3lame_encoder::Builder::new().ok_or_else(|| anyhow!("kunne ikke starte MP3-koderen"))?;
+        b.set_num_channels(2)?;
+        b.set_sample_rate(sr)?;
+        b.set_brate(brate)?;
+        b.set_quality(mp3lame_encoder::Quality::NearBest)?;
+        Ok(Sink::Mp3 { enc: b.build()?, file: File::create(path)?, buf: Vec::new() })
+    }
+
+    fn write(&mut self, frames: &[f32]) -> Result<()> {
+        match self {
+            Sink::Wav { writer, q } => {
+                for &v in frames {
+                    writer.write_sample(q.sample(v))?;
+                }
+            }
+            Sink::Mp3 { enc, file, buf } => {
+                buf.clear();
+                buf.reserve(mp3lame_encoder::max_required_buffer_size(frames.len() / 2));
+                enc.encode_to_vec(InterleavedPcm(frames), buf)?;
+                file.write_all(buf)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        match self {
+            Sink::Wav { writer, .. } => writer.finalize()?,
+            Sink::Mp3 { mut enc, mut file, mut buf } => {
+                buf.clear();
+                buf.reserve(7200);
+                enc.flush_to_vec::<FlushNoGap>(&mut buf)?;
+                file.write_all(&buf)?;
+                // Første ramme er satt av til Info-merket med lengde og forsinkelse. Det fylles inn til slutt.
+                buf.clear();
+                buf.reserve(enc.lame_tag_size());
+                if enc.lame_tag_encode_to_vec(&mut buf).is_some() {
+                    file.seek(SeekFrom::Start(0))?;
+                    file.write_all(&buf)?;
+                }
+                file.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Midlertidig fil som slettes uansett hvordan eksporten ender.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn afconvert(args: &[&str], src: &Path, out: &Path) -> Result<()> {
+    let r = Command::new("/usr/bin/afconvert").args(args).arg(src).arg(out).output().map_err(|e| anyhow!("kunne ikke kjøre afconvert: {e}"))?;
+    if !r.status.success() {
+        let _ = std::fs::remove_file(out);
+        bail!("afconvert feilet: {}", String::from_utf8_lossy(&r.stderr).trim());
+    }
+    Ok(())
+}
+
+/// Kjører kjeden over hele filen og gir ut nøyaktig like mange rammer som inn.
+pub fn run(
+    pcm: &Pcm,
+    d: &Derived,
+    centers: &[f32],
+    progress: &dyn Fn(f32),
+    mut sink: impl FnMut(&[f32]) -> Result<()>,
+) -> Result<()> {
+    let mut chain = Chain::new(pcm.sr, centers);
+    chain.reset(0);
+    let mut skip = chain.latency();
+    let total = pcm.frames;
+    let s = pcm.samples();
+    let mut inb = vec![0f32; HOP * 2];
+    let mut outb = vec![0f32; HOP * 2];
+    let (mut pos, mut produced, mut hops) = (0usize, 0usize, 0usize);
+    while produced < total {
+        let avail = total.saturating_sub(pos).min(HOP);
+        let start = pos.min(total);
+        inb[..avail * 2].copy_from_slice(&s[start * 2..(start + avail) * 2]);
+        inb[avail * 2..].iter_mut().for_each(|v| *v = 0.0);
+        chain.process_hop(&inb, d, &mut outb);
+        pos += HOP;
+        let mut o = &outb[..];
+        if skip > 0 {
+            let k = skip.min(HOP);
+            o = &o[k * 2..];
+            skip -= k;
+        }
+        let n = (o.len() / 2).min(total - produced);
+        if n > 0 {
+            sink(&o[..n * 2])?;
+            produced += n;
+        }
+        hops += 1;
+        if hops % 512 == 0 {
+            progress(produced as f32 / total as f32);
+        }
+    }
+    Ok(())
+}
+
+pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, progress: &dyn Fn(f32)) -> Result<Report> {
+    output.check()?;
+    let started = std::time::Instant::now();
+    let mut d = derive(a, p, false);
+    let two_pass = p.loud_on;
+    // AIFF, FLAC og AAC lages av afconvert etterpå, og får den siste delen av fremdriften.
+    let via_temp = matches!(output.format, Format::Aiff | Format::Flac | Format::Aac);
+    let scale = if via_temp { 0.85 } else { 1.0 };
+    if two_pass {
+        // Pass 1: mål faktisk loudness, limiter inkludert, og rett den forventede gainen.
+        let mut meter = EbuR128::new(2, pcm.sr, Mode::I)?;
+        run(pcm, &d, &a.centers, &|f| progress(f * 0.45 * scale), |buf| {
+            meter.add_frames_f32(buf)?;
+            Ok(())
+        })?;
+        let measured = meter.loudness_global()?;
+        let fix = (p.target_lufs as f64 - measured) as f32;
+        d.gain_db.iter_mut().for_each(|g| *g += fix);
+    }
+    let temp = via_temp.then(|| TempFile(std::env::temp_dir().join(format!("mixmaster-eksport-{}.wav", std::process::id()))));
+    let mut sink = match (output.format, &temp) {
+        (Format::Wav, _) => Sink::wav(out, pcm.sr, output.bits)?,
+        (Format::Mp3, _) => Sink::mp3(out, pcm.sr, output.kbps)?,
+        (Format::Aiff | Format::Flac, Some(t)) => Sink::wav(&t.0, pcm.sr, output.bits)?,
+        // AAC-koderen får 24 bit inn, så det ikke legges på dither før kodingen.
+        (_, Some(t)) => Sink::wav(&t.0, pcm.sr, 24)?,
+        (_, None) => unreachable!(),
+    };
+    let mut meter = EbuR128::new(2, pcm.sr, Mode::I | Mode::LRA | Mode::TRUE_PEAK)?;
+    let (base, span) = if two_pass { (0.45, 0.55) } else { (0.0, 1.0) };
+    run(pcm, &d, &a.centers, &|f| progress((base + f * span) * scale), |buf| {
+        meter.add_frames_f32(buf)?;
+        sink.write(buf)
+    })?;
+    sink.finish()?;
+    if let Some(t) = &temp {
+        match output.format {
+            Format::Aiff => afconvert(&["-f", "AIFF", "-d", if output.bits == 16 { "BEI16" } else { "BEI24" }], &t.0, out)?,
+            Format::Flac => afconvert(&["-f", "flac", "-d", "flac"], &t.0, out)?,
+            _ => afconvert(&["-f", "m4af", "-d", "aac", "-b", &(output.kbps * 1000).to_string(), "-s", "0", "-q", "127"], &t.0, out)?,
+        }
+    }
+    let tp = meter.true_peak(0)?.max(meter.true_peak(1)?);
+    progress(1.0);
+    Ok(Report {
+        lufs: meter.loudness_global()?,
+        lra: meter.loudness_range()?,
+        true_peak_db: 20.0 * tp.max(1e-12).log10(),
+        seconds: started.elapsed().as_secs_f64(),
+        path: out.to_string_lossy().into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dither_holder_nivaet_og_holder_seg_innenfor_en_lsb() {
+        let mut q = Quantizer::new(16);
+        let v = 0.25f32 + 0.3 / 32_767.0;
+        let exact = v * 32_767.0;
+        let n = 200_000;
+        let mut sum = 0f64;
+        for _ in 0..n {
+            let s = q.sample(v) as f32;
+            assert!((s - exact).abs() <= 1.5, "utenfor: {s} mot {exact}");
+            sum += s as f64;
+        }
+        assert!((sum / n as f64 - exact as f64).abs() < 0.01);
+    }
+
+    #[test]
+    fn klipper_ikke_over_fullt_utslag() {
+        assert_eq!(Quantizer::new(24).sample(1.5), 8_388_607);
+        let mut q = Quantizer::new(16);
+        for _ in 0..1000 {
+            let s = q.sample(1.0);
+            assert!((-32_768..=32_767).contains(&s));
+        }
+    }
+
+    #[test]
+    fn format_fra_filendelse() {
+        assert_eq!(Output::from_path(Path::new("a/b.M4A")).unwrap().format, Format::Aac);
+        assert_eq!(Output::from_path(Path::new("x.flac")).unwrap().extension(), "flac");
+        assert_eq!(Output::from_path(Path::new("x.aif")).unwrap().extension(), "aiff");
+        assert!(Output::from_path(Path::new("x.ogg")).is_err());
+        assert!(Output { format: Format::Wav, bits: 32, kbps: 320 }.check().is_err());
+        assert!(Output { format: Format::Mp3, bits: 24, kbps: 128 }.check().is_err());
+    }
+}

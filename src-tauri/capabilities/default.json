@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Standardtilganger for hovedvinduet",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

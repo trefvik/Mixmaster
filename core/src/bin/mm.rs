@@ -1,0 +1,80 @@
+//! Kommandolinje for å prøve kjernen uten appen.
+//!   mm analyse <lydfil>
+//!   mm render <lydfil> <ut.wav|aiff|flac|mp3|m4a> ['{"level_on":true}'] [16|24|192|256|320]
+//! Formatet følger filendelsen. Siste argument er bitdybde for WAV, AIFF og FLAC, og kbps for MP3 og AAC.
+
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::{anyhow, Result};
+use mixmaster_core::{analysis, export, params, pcm};
+
+fn pct(v: &[f32], q: f32) -> f32 {
+    let mut s: Vec<f32> = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    s[((s.len() - 1) as f32 * q).round() as usize]
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        return Err(anyhow!("bruk: mm analyse <fil> | mm render <fil> <ut.wav|aiff|flac|mp3|m4a> [json] [16|24|192|256|320]"));
+    }
+    // Hurtigbufferen er flere gigabyte. Den slettes også når kjøringen ender med feil.
+    let cache = std::env::temp_dir().join(format!("mixmaster-cli-{}.f32", std::process::id()));
+    let result = run(&args, &cache);
+    let _ = std::fs::remove_file(&cache);
+    result
+}
+
+fn run(args: &[String], cache: &Path) -> Result<()> {
+    let t = Instant::now();
+    let (sr, _) = pcm::decode_to_cache(Path::new(&args[2]), cache, &|_| {})?;
+    let pcm = pcm::Pcm::open(cache, sr)?;
+    let t_dec = t.elapsed().as_secs_f32();
+    let t = Instant::now();
+    let a = analysis::analyse(&pcm, &|_| {})?;
+    let t_an = t.elapsed().as_secs_f32();
+    let p: params::Params = match args.get(4) {
+        Some(j) => serde_json::from_str(j)?,
+        None => params::Params::default(),
+    };
+    let d = params::derive(&a, &p, false);
+    println!(
+        "varighet {:.1} s, {} Hz, dekoding {:.1} s, analyse {:.1} s",
+        pcm.seconds(), sr, t_dec, t_an
+    );
+    println!("integrert {:.2} LUFS, LRA {:.1}, topp {:.2} dBFS", a.integrated, a.lra, 20.0 * a.peak.log10());
+    let v = &d.view;
+    println!(
+        "bass V-H før: p5 {:.2} median {:.2} p95 {:.2} | etter: p5 {:.2} p95 {:.2}",
+        pct(&v.bass_before, 0.05), pct(&v.bass_before, 0.5), pct(&v.bass_before, 0.95),
+        pct(&v.bass_after, 0.05), pct(&v.bass_after, 0.95)
+    );
+    println!(
+        "forventet: gain {:.2} dB, loudness {:.2} LUFS, nivåjevning {:.1} til {:.1} dB",
+        v.static_gain_db, v.predicted_lufs,
+        v.level_gain.iter().cloned().fold(f32::INFINITY, f32::min),
+        v.level_gain.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+    );
+    if args[1] == "view" {
+        // Samme data som grensesnittet får, til testing av grensesnittet uten appen.
+        let out = serde_json::json!({
+            "path": args[2], "name": Path::new(&args[2]).file_name().map(|n| n.to_string_lossy().into_owned()),
+            "seconds": pcm.seconds(), "sr": sr, "integrated": a.integrated, "lra": a.lra,
+            "peak_db": 20.0 * a.peak.log10(), "params": p, "view": d.view, "restored": false
+        });
+        std::fs::write(args.get(3).ok_or_else(|| anyhow!("mangler utfil"))?, serde_json::to_string(&out)?)?;
+    }
+    if args[1] == "render" {
+        let out = args.get(3).ok_or_else(|| anyhow!("mangler utfil"))?;
+        let mut output = export::Output::from_path(Path::new(out))?;
+        if let Some(q) = args.get(5) {
+            let q: u32 = q.parse().map_err(|_| anyhow!("kvalitet må være et tall"))?;
+            if q <= 32 { output.bits = q as u16 } else { output.kbps = q }
+        }
+        let r = export::render(&pcm, &a, &p, Path::new(out), &output, &|_| {})?;
+        println!("{}", serde_json::to_string(&r)?);
+    }
+    Ok(())
+}

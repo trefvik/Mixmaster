@@ -1,0 +1,243 @@
+//! Innstillingene brukeren skrur på, og det lydkjeden trenger utledet av dem.
+//! Utledningen leser bare analysen, aldri lyden, så den kan kjøres hver gang et hjul flyttes.
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{Analysis, BLOCK_S};
+use crate::curves::{self, CurveParams};
+use crate::loudness;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Params {
+    pub balance_on: bool,
+    /// 0–1: hvor mye av den målte kanalforskjellen som rettes.
+    pub balance_amount: f32,
+    pub phase_on: bool,
+    pub smooth_s: f32,
+    pub max_db: f32,
+    pub rumble_on: bool,
+    pub rumble_hz: f32,
+    pub level_on: bool,
+    /// 0–1: hvor mye av forskjellen mellom spor som jevnes ut.
+    pub level_amount: f32,
+    pub level_window_s: f32,
+    pub level_max_db: f32,
+    pub loud_on: bool,
+    pub target_lufs: f32,
+    pub ceiling_db: f32,
+    /// Spill originalen like sterkt som det behandlede signalet ved A/B.
+    pub match_ab: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            balance_on: true,
+            balance_amount: 1.0,
+            phase_on: true,
+            smooth_s: 45.0,
+            max_db: 15.0,
+            rumble_on: true,
+            rumble_hz: 20.0,
+            level_on: false,
+            level_amount: 0.5,
+            level_window_s: 40.0,
+            level_max_db: 6.0,
+            loud_on: true,
+            target_lufs: -14.0,
+            ceiling_db: -1.0,
+            match_ab: true,
+        }
+    }
+}
+
+/// Det lydkjeden bruker. Tabellene er ferdig skalert med mengde.
+pub struct Derived {
+    pub blocks: usize,
+    pub bands: usize,
+    /// Nivåkorreksjon i dB, [blokk][bånd][kanal]. Tom når balanse er av.
+    pub g: Vec<f32>,
+    /// Fasekorreksjon i radianer, samme form. Tom når fase er av.
+    pub ph: Vec<f32>,
+    /// 0 betyr av.
+    pub rumble_hz: f32,
+    /// Nivåjevning pluss fast gain, i dB per 100 ms.
+    pub gain_db: Vec<f32>,
+    pub limiter_on: bool,
+    pub ceiling: f32,
+    pub view: View,
+}
+
+/// Tall til grensesnittet.
+#[derive(Clone, Serialize, Default)]
+pub struct View {
+    pub static_gain_db: f32,
+    pub predicted_lufs: f32,
+    pub original_lufs: f32,
+    /// Per 5 s-blokk.
+    pub loud_before: Vec<f32>,
+    pub loud_after: Vec<f32>,
+    pub level_gain: Vec<f32>,
+    pub bass_before: Vec<f32>,
+    pub bass_after: Vec<f32>,
+    pub mid_before: Vec<f32>,
+    pub mid_after: Vec<f32>,
+}
+
+fn lufs(p: f64) -> f32 {
+    (-0.691 + 10.0 * p.max(1e-20).log10()) as f32
+}
+
+fn rumble_power(f: f32, hz: f32) -> f64 {
+    if hz <= 0.0 {
+        1.0
+    } else {
+        1.0 / (1.0 + (hz as f64 / f.max(1e-3) as f64).powi(8))
+    }
+}
+
+/// Glidende middel over `w` verdier, sentrert, med kortere vindu i kantene.
+fn sliding_mean(v: &[f64], w: usize) -> Vec<f64> {
+    let n = v.len();
+    let mut pre = vec![0f64; n + 1];
+    for i in 0..n {
+        pre[i + 1] = pre[i] + v[i];
+    }
+    let half = w / 2;
+    (0..n)
+        .map(|i| {
+            let a = i.saturating_sub(half);
+            let b = (i + half + 1).min(n);
+            (pre[b] - pre[a]) / (b - a) as f64
+        })
+        .collect()
+}
+
+pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
+    let (blocks, bands) = (a.blocks, a.bands());
+    let cp = CurveParams { smooth_s: p.smooth_s, max_db: p.max_db, ..Default::default() };
+    let c = curves::compute(a, &cp);
+    let amount = if p.balance_on { p.balance_amount.clamp(0.0, 1.0) } else { 0.0 };
+    let rumble_hz = if p.rumble_on { p.rumble_hz } else { 0.0 };
+    let sr = a.sr as f64;
+
+    // Forventet endring i K-vektet effekt per blokk etter balanse og rumble-filter.
+    let kw: Vec<f64> = a.centers.iter().map(|&f| loudness::k_power(f as f64, sr)).collect();
+    let rp: Vec<f64> = a.centers.iter().map(|&f| rumble_power(f, rumble_hz)).collect();
+    let delta: Vec<f64> = (0..blocks)
+        .map(|t| {
+            let (mut num, mut den) = (0f64, 0f64);
+            for b in 0..bands {
+                for ch in 0..2 {
+                    let pw = a.pw_at(t, b, ch) as f64 * kw[b];
+                    let gdb = c.g[(t * bands + b) * 2 + ch] as f64 * amount as f64;
+                    den += pw;
+                    num += pw * 10f64.powf(gdb / 10.0) * rp[b];
+                }
+            }
+            if den > 0.0 { num / den } else { 1.0 }
+        })
+        .collect();
+
+    let per_block = (BLOCK_S * 10.0) as usize; // 100 ms-verdier per blokk
+    let n = a.ms100.len();
+    let before: Vec<f64> = loudness::sum_power(&a.ms100);
+    let block_factor = |i: usize| -> f64 {
+        let x = (i as f64 + 0.5) / per_block as f64 - 0.5;
+        let x = x.clamp(0.0, (blocks - 1) as f64);
+        let t0 = (x.floor() as usize).min(blocks.saturating_sub(2));
+        let t1 = (t0 + 1).min(blocks - 1);
+        let f = x - t0 as f64;
+        delta[t0] * (1.0 - f) + delta[t1] * f
+    };
+    let after_bal: Vec<f64> = (0..n).map(|i| before[i] * block_factor(i)).collect();
+    let i_orig = loudness::integrated(&before);
+    let i_bal = loudness::integrated(&after_bal);
+
+    // Nivåjevning: langsom loudness mot integrert loudness, begrenset og skalert med mengde.
+    let mut lev = vec![0f32; n];
+    if p.level_on && p.level_amount > 0.0 && n > 0 {
+        let w = ((p.level_window_s.clamp(5.0, 300.0) * 10.0) as usize).max(10);
+        let gate = 10f64.powf((i_bal + 0.691 - 20.0) / 10.0);
+        let gated: Vec<f64> = after_bal.iter().map(|&v| if v > gate { v } else { 0.0 }).collect();
+        let count: Vec<f64> = after_bal.iter().map(|&v| if v > gate { 1.0 } else { 0.0 }).collect();
+        let (ms, mc) = (sliding_mean(&gated, w), sliding_mean(&count, w));
+        let raw: Vec<f64> = (0..n)
+            .map(|i| {
+                if mc[i] < 0.05 {
+                    0.0
+                } else {
+                    (i_bal - (-0.691 + 10.0 * (ms[i] / mc[i]).max(1e-20).log10()))
+                        .clamp(-p.level_max_db as f64, p.level_max_db as f64)
+                }
+            })
+            .collect();
+        let smooth = sliding_mean(&raw, 30);
+        for i in 0..n {
+            lev[i] = (smooth[i] * p.level_amount.clamp(0.0, 1.0) as f64) as f32;
+        }
+    }
+    let after_lev: Vec<f64> = (0..n).map(|i| after_bal[i] * 10f64.powf(lev[i] as f64 / 10.0)).collect();
+    let i_lev = loudness::integrated(&after_lev);
+    let static_gain = if p.loud_on { p.target_lufs as f64 - i_lev } else { 0.0 };
+    let predicted = i_lev + static_gain;
+
+    let blockwise = |v: &[f64], gain_db: f64| -> Vec<f32> {
+        (0..blocks)
+            .map(|t| {
+                let s = &v[(t * per_block).min(n)..((t + 1) * per_block).min(n)];
+                if s.is_empty() { -70.0 } else { lufs(s.iter().sum::<f64>() / s.len() as f64) + gain_db as f32 }
+            })
+            .collect()
+    };
+    let bass_before = curves::band_mean(&c, &a.centers, 30.0, 125.0);
+    let mid_before = curves::band_mean(&c, &a.centers, 200.0, 2000.0);
+    let view = View {
+        static_gain_db: static_gain as f32,
+        predicted_lufs: predicted as f32,
+        original_lufs: i_orig as f32,
+        loud_before: blockwise(&before, 0.0),
+        loud_after: blockwise(&after_lev, static_gain),
+        level_gain: (0..blocks)
+            .map(|t| {
+                let s = &lev[(t * per_block).min(n)..((t + 1) * per_block).min(n)];
+                if s.is_empty() { 0.0 } else { s.iter().sum::<f32>() / s.len() as f32 }
+            })
+            .collect(),
+        bass_after: bass_before.iter().map(|v| v * (1.0 - amount)).collect(),
+        mid_after: mid_before.iter().map(|v| v * (1.0 - amount)).collect(),
+        bass_before,
+        mid_before,
+    };
+
+    if bypass {
+        // A: originalen, eventuelt løftet til samme loudness som B og beskyttet av samme limiter.
+        let match_gain = if p.match_ab { (predicted - i_orig) as f32 } else { 0.0 };
+        return Derived {
+            blocks,
+            bands,
+            g: Vec::new(),
+            ph: Vec::new(),
+            rumble_hz: 0.0,
+            gain_db: vec![match_gain; n.max(1)],
+            limiter_on: p.match_ab && match_gain > 0.0,
+            ceiling: 10f32.powf(p.ceiling_db / 20.0),
+            view,
+        };
+    }
+
+    let g = if amount > 0.0 { c.g.iter().map(|v| v * amount).collect() } else { Vec::new() };
+    let ph = if amount > 0.0 && p.phase_on { c.ph.iter().map(|v| v * amount).collect() } else { Vec::new() };
+    Derived {
+        blocks,
+        bands,
+        g,
+        ph,
+        rumble_hz,
+        gain_db: lev.iter().map(|v| v + static_gain as f32).collect(),
+        limiter_on: p.loud_on,
+        ceiling: 10f32.powf(p.ceiling_db / 20.0),
+        view,
+    }
+}
