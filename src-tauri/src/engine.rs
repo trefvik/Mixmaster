@@ -1,5 +1,5 @@
-//! Avspilling i sanntid. Én tråd eier lydenheten og kjører kjeden hopp for hopp inn i en ringbuffer
-//! som lydkortets callback tømmer. Innstillinger byttes atomisk, så hjulene virker mens lyden går.
+//! Real-time playback. One thread owns the audio device and runs the chain hop by hop into a ring buffer
+//! that the audio callback drains. Settings are swapped atomically, so the knobs work while audio plays.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ const RING_FRAMES: usize = 6144;
 pub struct Shared {
     pub playing: AtomicBool,
     pub seek: AtomicI64,
-    /// Omtrentlig rammen som høres akkurat nå.
+    /// Roughly the frame being heard right now.
     pub heard: AtomicU64,
     pub derived: ArcSwap<Derived>,
     pub peak_l: AtomicU32,
@@ -49,7 +49,7 @@ impl Engine {
         });
         let s = shared.clone();
         let thread = std::thread::Builder::new()
-            .name("mixmaster-lyd".into())
+            .name("mixmaster-audio".into())
             .spawn(move || {
                 if let Err(e) = run(pcm, centers, s.clone()) {
                     *s.error.lock().unwrap() = Some(e);
@@ -70,7 +70,7 @@ impl Drop for Engine {
 }
 
 fn pick_config(device: &cpal::Device, sr: u32) -> Result<cpal::StreamConfig, String> {
-    let default = device.default_output_config().map_err(|e| format!("fant ikke lydformat: {e}"))?;
+    let default = device.default_output_config().map_err(|e| format!("no audio format found: {e}"))?;
     if let Ok(configs) = device.supported_output_configs() {
         let mut best: Option<cpal::SupportedStreamConfig> = None;
         for c in configs {
@@ -89,14 +89,14 @@ fn pick_config(device: &cpal::Device, sr: u32) -> Result<cpal::StreamConfig, Str
         }
     }
     if default.sample_format() != cpal::SampleFormat::F32 {
-        return Err("lydenheten bruker et format Mixmaster ikke støtter ennå".into());
+        return Err("the audio device uses a format Mixmaster does not support yet".into());
     }
     Ok(default.config())
 }
 
 fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), String> {
     let host = cpal::default_host();
-    let device = host.default_output_device().ok_or("fant ingen lydenhet")?;
+    let device = host.default_output_device().ok_or("no audio device found")?;
     let config = pick_config(&device, pcm.sr)?;
     let dev_sr = config.sample_rate.0;
     let dev_ch = config.channels as usize;
@@ -126,17 +126,17 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
                     }
                 }
             },
-            |e| eprintln!("lydfeil: {e}"),
+            |e| eprintln!("audio error: {e}"),
             None,
         )
-        .map_err(|e| format!("kunne ikke åpne lydenheten: {e}"))?;
-    stream.play().map_err(|e| format!("kunne ikke starte lyden: {e}"))?;
+        .map_err(|e| format!("could not open the audio device: {e}"))?;
+    stream.play().map_err(|e| format!("could not start audio: {e}"))?;
 
     let mut chain = Chain::new(pcm.sr, &centers);
     let latency = chain.latency();
     let mut pos = 0usize;
     chain.reset(0);
-    let ratio = pcm.sr as f64 / dev_sr as f64; // innrammer per utramme
+    let ratio = pcm.sr as f64 / dev_sr as f64; // input frames per output frame
     let mut frac = 0f64;
     let mut prev = [0f32; 2];
     let mut inb = vec![0f32; HOP * 2];
@@ -147,7 +147,7 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
     while !shared.stop.load(Ordering::Relaxed) {
         let seek = shared.seek.swap(-1, Ordering::AcqRel);
         if seek >= 0 {
-            // Start litt før, så kjeden er varm når det ønskede stedet høres.
+            // Start a little early, so the chain is warm when the requested position is heard.
             pos = ((seek as usize).min(pcm.frames) / HOP) * HOP;
             pos = pos.saturating_sub(latency / HOP * HOP);
             chain.reset(pos);
@@ -155,7 +155,7 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
             prev = [0.0; 2];
             shared.flush.store(true, Ordering::Release);
             shared.heard.store(seek as u64, Ordering::Relaxed);
-            // Vent til callbacken har tømt ringen, ellers blandes gammel og ny lyd.
+            // Wait until the callback has drained the ring, otherwise old and new audio get mixed.
             let mut waited = 0;
             while shared.flush.load(Ordering::Acquire) && waited < 50 {
                 std::thread::sleep(Duration::from_millis(2));
@@ -187,7 +187,7 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
                 let _ = prod.push(v);
             }
         } else {
-            // Enkel lineær omsampling når enheten ikke kan kjøre filens rate. Bare for avspilling.
+            // Simple linear resampling when the device cannot run at the file's rate. Playback only.
             let mut i = 0usize;
             loop {
                 let x = frac + i as f64 * ratio;

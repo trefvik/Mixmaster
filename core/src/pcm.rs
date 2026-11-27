@@ -1,4 +1,4 @@
-//! Dekoder en lydfil til en hurtigbuffer på disk (f32, stereo, interleaved) og leser den via mmap.
+//! Decodes an audio file to a cache on disk (f32, stereo, interleaved) and reads it via mmap.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -28,10 +28,10 @@ impl Pcm {
         Ok(Self { sr, frames, mmap })
     }
 
-    /// Alle prøver, interleaved venstre/høyre.
+    /// All samples, interleaved left/right.
     pub fn samples(&self) -> &[f32] {
         let bytes = &self.mmap[..self.frames * 8];
-        // mmap er sidejustert, og filen er skrevet som f32 i maskinens byte-rekkefølge.
+        // mmap is page-aligned, and the file is written as f32 in native byte order.
         unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const f32, self.frames * 2) }
     }
 
@@ -47,7 +47,7 @@ impl Pcm {
     }
 }
 
-/// Dekoder `src` til `cache`. Mono dobles til stereo, flere kanaler enn to kuttes til de to første.
+/// Decodes `src` into `cache`. Mono is doubled to stereo, more than two channels are cut to the first two.
 pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Result<(u32, usize)> {
     let file = File::open(src)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -62,7 +62,7 @@ pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Resu
         .tracks()
         .iter()
         .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or_else(|| anyhow!("fant ikke noe lydspor i filen"))?;
+        .ok_or_else(|| anyhow!("no audio track found in the file"))?;
     let track_id = track.id;
     let total = track.codec_params.n_frames.unwrap_or(0);
     let mut sr = track.codec_params.sample_rate.unwrap_or(0);
@@ -117,7 +117,7 @@ pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Resu
     }
     out.flush()?;
     if sr == 0 || frames == 0 {
-        return Err(anyhow!("filen inneholder ingen lyd som kan leses"));
+        return Err(anyhow!("the file contains no readable audio"));
     }
     progress(1.0);
     Ok((sr, frames))

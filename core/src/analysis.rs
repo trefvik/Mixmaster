@@ -1,5 +1,5 @@
-//! Én gjennomgang av hele filen: effekt og kryss-spekter per kanal i tredjedelsoktaver for hver 5 s-blokk,
-//! og K-vektet loudness per 100 ms. Alt annet regnes ut fra dette uten å lese lyden på nytt.
+//! One pass over the whole file: power and cross-spectrum per channel in third-octave bands for each 5 s block,
+//! and K-weighted loudness per 100 ms. Everything else is derived from this without reading the audio again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -24,11 +24,11 @@ pub struct Analysis {
     pub frames: usize,
     pub centers: Vec<f32>,
     pub blocks: usize,
-    /// Effekt per [blokk][bånd][kanal].
+    /// Power per [block][band][channel].
     pub pw: Vec<f32>,
-    /// Kryss-spekter conj(V)·H per [blokk][bånd][re, im].
+    /// Cross-spectrum conj(L)·R per [block][band][re, im].
     pub cross: Vec<f32>,
-    /// K-vektet middeleffekt per kanal per 100 ms.
+    /// K-weighted mean power per channel per 100 ms.
     pub ms100: Vec<[f32; 2]>,
     pub peak: f32,
     pub integrated: f64,
@@ -53,7 +53,7 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
     let samples = pcm.samples();
     let frames = pcm.frames;
     if frames < NPERSEG {
-        return Err(anyhow!("opptaket er for kort til å analyseres"));
+        return Err(anyhow!("the recording is too short to analyse"));
     }
     let (ms100, peak) = loudness::ms100(samples, sr, &|p| progress(p * 0.3));
     let power = loudness::sum_power(&ms100);

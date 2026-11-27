@@ -1,4 +1,4 @@
-"""Tegner Mixmaster-ikonet: en kjøkkenmaskin der de to vispene er to plater som blandes."""
+"""Draws the Mixmaster icon: a stand mixer whose two beaters are two records being blended."""
 import sys
 from PIL import Image, ImageDraw
 
@@ -12,18 +12,18 @@ def s(*v):
 img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
 d = ImageDraw.Draw(img)
 d.rounded_rectangle(s(100, 100, 924, 924), radius=185 * K, fill=BG)
-# sokkel og søyle
+# base and column
 d.rounded_rectangle(s(250, 762, 800, 826), radius=32 * K, fill=INK)
 d.rounded_rectangle(s(640, 380, 760, 800), radius=40 * K, fill=INK)
-# hode
+# head
 d.rounded_rectangle(s(222, 262, 770, 412), radius=75 * K, fill=INK)
 d.ellipse(s(672, 309, 728, 365), fill=ACC)
-# bolle
+# bowl
 d.pieslice(s(232, 500, 600, 776), 0, 180, fill=INK)
-# skaft
+# shafts
 for x in (348, 484):
     d.rounded_rectangle(s(x - 9, 400, x + 9, 500), radius=9 * K, fill=INK)
-# to visper som to plater
+# two beaters as two records
 for x in (348, 484):
     d.ellipse(s(x - 86, 474, x + 86, 646), outline=ACC, width=20 * K)
 for x in (348, 484):

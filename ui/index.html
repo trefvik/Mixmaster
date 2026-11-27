@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="nb">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -18,13 +18,13 @@
       </div>
       <div class="file" id="file"></div>
       <div class="stats" id="stats"></div>
-      <button class="key" id="open">ÅPNE</button>
+      <button class="key" id="open">OPEN</button>
     </header>
 
     <section id="drop">
-      <img src="ikon.png" alt="" width="120" height="120">
-      <p class="big" id="dropText">Slipp et opptak her</p>
-      <p class="lab" id="dropSub">eller trykk ÅPNE · wav, flac, mp3, m4a, aiff</p>
+      <img src="icon.png" alt="" width="120" height="120">
+      <p class="big" id="dropText">Drop a recording here</p>
+      <p class="lab" id="dropSub">or press OPEN · wav, flac, mp3, m4a, aiff</p>
       <div class="prog"><i id="progBar"></i></div>
     </section>
 
@@ -32,18 +32,18 @@
       <div class="tl"><canvas id="tl"></canvas></div>
       <div class="grid" id="grid"></div>
       <footer>
-        <button class="key round" id="play" title="Mellomrom" aria-label="Spill av eller stopp">
+        <button class="key round" id="play" title="Space" aria-label="Play or pause">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path class="ico-play" d="M5.3 3.2 13.4 8 5.3 12.8z"/><path class="ico-pause" d="M4 3.5h3v9H4zM9 3.5h3v9H9z"/></svg>
         </button>
         <span class="time" id="time">0:00:00</span>
-        <div class="seg" title="A og B på tastaturet">
+        <div class="seg" title="A and B on the keyboard">
           <button id="abA">A · ORIGINAL</button>
-          <button id="abB" class="on">B · BEHANDLET</button>
+          <button id="abB" class="on">B · PROCESSED</button>
         </div>
-        <label class="chk"><input type="checkbox" id="match"><span></span>LIK LYDSTYRKE</label>
-        <div class="meters" title="Toppnivå ut og limiter">
-          <div class="m"><b>V</b><i id="mL"></i></div>
-          <div class="m"><b>H</b><i id="mR"></i></div>
+        <label class="chk"><input type="checkbox" id="match"><span></span>MATCH LOUDNESS</label>
+        <div class="meters" title="Output peak and limiter">
+          <div class="m"><b>L</b><i id="mL"></i></div>
+          <div class="m"><b>R</b><i id="mR"></i></div>
           <div class="m gr"><b>LIM</b><i id="mG"></i></div>
         </div>
         <div class="exp">
@@ -51,8 +51,8 @@
             <div class="seg" id="fmtSeg"></div>
             <div class="seg" id="qSeg"></div>
           </div>
-          <button class="key" id="fmt" title="Format og kvalitet" aria-haspopup="true" aria-expanded="false"></button>
-          <button class="key" id="export">EKSPORT</button>
+          <button class="key" id="fmt" title="Format and quality" aria-haspopup="true" aria-expanded="false"></button>
+          <button class="key" id="export">EXPORT</button>
         </div>
       </footer>
     </section>

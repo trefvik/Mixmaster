@@ -1,4 +1,4 @@
-//! Mixmaster-kjernen: analyse og behandling av innspilte DJ-mikser. Ingen grensesnitt og ingen lydenhet her.
+//! The Mixmaster core: analysis and processing of recorded DJ mixes. No UI and no audio device here.
 
 pub mod analysis;
 pub mod chain;

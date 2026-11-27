@@ -1,5 +1,5 @@
-//! Innstillingene brukeren skrur på, og det lydkjeden trenger utledet av dem.
-//! Utledningen leser bare analysen, aldri lyden, så den kan kjøres hver gang et hjul flyttes.
+//! The settings the user adjusts, and what the audio chain needs derived from them.
+//! The derivation only reads the analysis, never the audio, so it can run every time a knob moves.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +11,7 @@ use crate::loudness;
 #[serde(default)]
 pub struct Params {
     pub balance_on: bool,
-    /// 0–1: hvor mye av den målte kanalforskjellen som rettes.
+    /// 0–1: how much of the measured channel difference is corrected.
     pub balance_amount: f32,
     pub phase_on: bool,
     pub smooth_s: f32,
@@ -19,14 +19,14 @@ pub struct Params {
     pub rumble_on: bool,
     pub rumble_hz: f32,
     pub level_on: bool,
-    /// 0–1: hvor mye av forskjellen mellom spor som jevnes ut.
+    /// 0–1: how much of the difference between tracks is evened out.
     pub level_amount: f32,
     pub level_window_s: f32,
     pub level_max_db: f32,
     pub loud_on: bool,
     pub target_lufs: f32,
     pub ceiling_db: f32,
-    /// Spill originalen like sterkt som det behandlede signalet ved A/B.
+    /// Play the original as loud as the processed signal when comparing A/B.
     pub match_ab: bool,
 }
 
@@ -52,30 +52,30 @@ impl Default for Params {
     }
 }
 
-/// Det lydkjeden bruker. Tabellene er ferdig skalert med mengde.
+/// What the audio chain uses. The tables are already scaled by amount.
 pub struct Derived {
     pub blocks: usize,
     pub bands: usize,
-    /// Nivåkorreksjon i dB, [blokk][bånd][kanal]. Tom når balanse er av.
+    /// Level correction in dB, [block][band][channel]. Empty when balance is off.
     pub g: Vec<f32>,
-    /// Fasekorreksjon i radianer, samme form. Tom når fase er av.
+    /// Phase correction in radians, same shape. Empty when phase is off.
     pub ph: Vec<f32>,
-    /// 0 betyr av.
+    /// 0 means off.
     pub rumble_hz: f32,
-    /// Nivåjevning pluss fast gain, i dB per 100 ms.
+    /// Level evening plus static gain, in dB per 100 ms.
     pub gain_db: Vec<f32>,
     pub limiter_on: bool,
     pub ceiling: f32,
     pub view: View,
 }
 
-/// Tall til grensesnittet.
+/// Numbers for the UI.
 #[derive(Clone, Serialize, Default)]
 pub struct View {
     pub static_gain_db: f32,
     pub predicted_lufs: f32,
     pub original_lufs: f32,
-    /// Per 5 s-blokk.
+    /// Per 5 s block.
     pub loud_before: Vec<f32>,
     pub loud_after: Vec<f32>,
     pub level_gain: Vec<f32>,
@@ -97,7 +97,7 @@ fn rumble_power(f: f32, hz: f32) -> f64 {
     }
 }
 
-/// Glidende middel over `w` verdier, sentrert, med kortere vindu i kantene.
+/// Moving average over `w` values, centred, with a shorter window at the edges.
 fn sliding_mean(v: &[f64], w: usize) -> Vec<f64> {
     let n = v.len();
     let mut pre = vec![0f64; n + 1];
@@ -122,7 +122,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     let rumble_hz = if p.rumble_on { p.rumble_hz } else { 0.0 };
     let sr = a.sr as f64;
 
-    // Forventet endring i K-vektet effekt per blokk etter balanse og rumble-filter.
+    // Expected change in K-weighted power per block after balance and rumble filter.
     let kw: Vec<f64> = a.centers.iter().map(|&f| loudness::k_power(f as f64, sr)).collect();
     let rp: Vec<f64> = a.centers.iter().map(|&f| rumble_power(f, rumble_hz)).collect();
     let delta: Vec<f64> = (0..blocks)
@@ -140,7 +140,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         })
         .collect();
 
-    let per_block = (BLOCK_S * 10.0) as usize; // 100 ms-verdier per blokk
+    let per_block = (BLOCK_S * 10.0) as usize; // 100 ms values per block
     let n = a.ms100.len();
     let before: Vec<f64> = loudness::sum_power(&a.ms100);
     let block_factor = |i: usize| -> f64 {
@@ -155,7 +155,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     let i_orig = loudness::integrated(&before);
     let i_bal = loudness::integrated(&after_bal);
 
-    // Nivåjevning: langsom loudness mot integrert loudness, begrenset og skalert med mengde.
+    // Level evening: slow loudness against integrated loudness, clamped and scaled by amount.
     let mut lev = vec![0f32; n];
     if p.level_on && p.level_amount > 0.0 && n > 0 {
         let w = ((p.level_window_s.clamp(5.0, 300.0) * 10.0) as usize).max(10);
@@ -212,7 +212,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     };
 
     if bypass {
-        // A: originalen, eventuelt løftet til samme loudness som B og beskyttet av samme limiter.
+        // A: the original, optionally lifted to the same loudness as B and protected by the same limiter.
         let match_gain = if p.match_ab { (predicted - i_orig) as f32 } else { 0.0 };
         return Derived {
             blocks,

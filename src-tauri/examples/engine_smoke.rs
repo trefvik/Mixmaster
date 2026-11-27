@@ -1,4 +1,4 @@
-//! Røyktest av avspillingsmotoren mot den faktiske lydenheten: spiller noen sekunder og skriver ut posisjon og nivå.
+//! Smoke test of the playback engine against the real audio device: plays a few seconds and prints position and level.
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -22,10 +22,10 @@ fn main() {
         std::thread::sleep(Duration::from_millis(250));
         if i == 6 {
             sh.derived.store(Arc::new(params::derive(&a, &p, true)));
-            println!("-- bytter til A (original, lik lydstyrke)");
+            println!("-- switching to A (original, matched loudness)");
         }
         println!(
-            "t={:.2}s pos={:.2}s toppV={:.3} toppH={:.3} limiter={:.2} dB feil={:?}",
+            "t={:.2}s pos={:.2}s peakL={:.3} peakR={:.3} limiter={:.2} dB error={:?}",
             (i + 1) as f32 * 0.25,
             sh.heard.load(Ordering::Relaxed) as f64 / sr as f64,
             f32::from_bits(sh.peak_l.load(Ordering::Relaxed)),

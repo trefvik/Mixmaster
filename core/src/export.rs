@@ -1,6 +1,6 @@
-//! Eksport: kjører hele filen gjennom kjeden og skriver WAV, AIFF, FLAC, MP3 eller AAC.
-//! Med loudness på måles resultatet i et første pass, slik at målet treffes nøyaktig i det andre.
-//! WAV og MP3 skrives direkte. AIFF, FLAC og AAC går via en midlertidig WAV og macOS sitt `afconvert`.
+//! Export: runs the whole file through the chain and writes WAV, AIFF, FLAC, MP3 or AAC.
+//! With loudness on, the result is measured in a first pass so the target is hit exactly in the second.
+//! WAV and MP3 are written directly. AIFF, FLAC and AAC go via a temporary WAV and macOS's `afconvert`.
 
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -36,7 +36,7 @@ pub enum Format {
     Aac,
 }
 
-/// Format og kvalitet for eksporten. `bits` gjelder WAV, AIFF og FLAC, `kbps` gjelder MP3 og AAC.
+/// Format and quality of the export. `bits` applies to WAV, AIFF and FLAC, `kbps` to MP3 and AAC.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 #[serde(default)]
 pub struct Output {
@@ -62,7 +62,7 @@ impl Output {
         }
     }
 
-    /// Velger format ut fra filendelsen, med standard kvalitet.
+    /// Picks the format from the file extension, with default quality.
     pub fn from_path(path: &Path) -> Result<Self> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let format = match ext.as_str() {
@@ -71,21 +71,21 @@ impl Output {
             "flac" => Format::Flac,
             "mp3" => Format::Mp3,
             "m4a" => Format::Aac,
-            _ => bail!("ukjent filendelse «{ext}». Bruk wav, aiff, flac, mp3 eller m4a"),
+            _ => bail!("unknown file extension '{ext}'. Use wav, aiff, flac, mp3 or m4a"),
         };
         Ok(Output { format, ..Output::default() })
     }
 
     fn check(&self) -> Result<()> {
         match self.format {
-            Format::Wav | Format::Aiff | Format::Flac if !matches!(self.bits, 16 | 24) => bail!("{} bit støttes ikke. Velg 16 eller 24", self.bits),
-            Format::Mp3 | Format::Aac if !matches!(self.kbps, 192 | 256 | 320) => bail!("{} kbps støttes ikke. Velg 192, 256 eller 320", self.kbps),
+            Format::Wav | Format::Aiff | Format::Flac if !matches!(self.bits, 16 | 24) => bail!("{} bit is not supported. Choose 16 or 24", self.bits),
+            Format::Mp3 | Format::Aac if !matches!(self.kbps, 192 | 256 | 320) => bail!("{} kbps is not supported. Choose 192, 256 or 320", self.kbps),
             _ => Ok(()),
         }
     }
 }
 
-/// Gjør om til heltall. 16 bit får TPDF-dither, så avrundingen blir jevn støy og ikke forvrengning.
+/// Converts to integers. 16 bit gets TPDF dither, so rounding becomes even noise rather than distortion.
 struct Quantizer {
     bits: u16,
     rng: u32,
@@ -113,7 +113,7 @@ impl Quantizer {
     }
 }
 
-/// Der lyden skrives mens kjeden kjører.
+/// Where the audio is written while the chain runs.
 enum Sink {
     Wav { writer: hound::WavWriter<BufWriter<File>>, q: Quantizer },
     Mp3 { enc: mp3lame_encoder::Encoder, file: File, buf: Vec<u8> },
@@ -131,7 +131,7 @@ impl Sink {
             256 => Bitrate::Kbps256,
             _ => Bitrate::Kbps320,
         };
-        let mut b = mp3lame_encoder::Builder::new().ok_or_else(|| anyhow!("kunne ikke starte MP3-koderen"))?;
+        let mut b = mp3lame_encoder::Builder::new().ok_or_else(|| anyhow!("could not start the MP3 encoder"))?;
         b.set_num_channels(2)?;
         b.set_sample_rate(sr)?;
         b.set_brate(brate)?;
@@ -164,7 +164,7 @@ impl Sink {
                 buf.reserve(7200);
                 enc.flush_to_vec::<FlushNoGap>(&mut buf)?;
                 file.write_all(&buf)?;
-                // Første ramme er satt av til Info-merket med lengde og forsinkelse. Det fylles inn til slutt.
+                // The first frame is reserved for the Info tag with length and delay. It is filled in at the end.
                 buf.clear();
                 buf.reserve(enc.lame_tag_size());
                 if enc.lame_tag_encode_to_vec(&mut buf).is_some() {
@@ -178,7 +178,7 @@ impl Sink {
     }
 }
 
-/// Midlertidig fil som slettes uansett hvordan eksporten ender.
+/// Temporary file that is deleted however the export ends.
 struct TempFile(PathBuf);
 
 impl Drop for TempFile {
@@ -188,15 +188,15 @@ impl Drop for TempFile {
 }
 
 fn afconvert(args: &[&str], src: &Path, out: &Path) -> Result<()> {
-    let r = Command::new("/usr/bin/afconvert").args(args).arg(src).arg(out).output().map_err(|e| anyhow!("kunne ikke kjøre afconvert: {e}"))?;
+    let r = Command::new("/usr/bin/afconvert").args(args).arg(src).arg(out).output().map_err(|e| anyhow!("could not run afconvert: {e}"))?;
     if !r.status.success() {
         let _ = std::fs::remove_file(out);
-        bail!("afconvert feilet: {}", String::from_utf8_lossy(&r.stderr).trim());
+        bail!("afconvert failed: {}", String::from_utf8_lossy(&r.stderr).trim());
     }
     Ok(())
 }
 
-/// Kjører kjeden over hele filen og gir ut nøyaktig like mange rammer som inn.
+/// Runs the chain over the whole file and emits exactly as many frames as went in.
 pub fn run(
     pcm: &Pcm,
     d: &Derived,
@@ -243,11 +243,11 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
     let started = std::time::Instant::now();
     let mut d = derive(a, p, false);
     let two_pass = p.loud_on;
-    // AIFF, FLAC og AAC lages av afconvert etterpå, og får den siste delen av fremdriften.
+    // AIFF, FLAC and AAC are produced by afconvert afterwards, and get the last part of the progress.
     let via_temp = matches!(output.format, Format::Aiff | Format::Flac | Format::Aac);
     let scale = if via_temp { 0.85 } else { 1.0 };
     if two_pass {
-        // Pass 1: mål faktisk loudness, limiter inkludert, og rett den forventede gainen.
+        // Pass 1: measure the actual loudness, limiter included, and correct the expected gain.
         let mut meter = EbuR128::new(2, pcm.sr, Mode::I)?;
         run(pcm, &d, &a.centers, &|f| progress(f * 0.45 * scale), |buf| {
             meter.add_frames_f32(buf)?;
@@ -257,12 +257,12 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
         let fix = (p.target_lufs as f64 - measured) as f32;
         d.gain_db.iter_mut().for_each(|g| *g += fix);
     }
-    let temp = via_temp.then(|| TempFile(std::env::temp_dir().join(format!("mixmaster-eksport-{}.wav", std::process::id()))));
+    let temp = via_temp.then(|| TempFile(std::env::temp_dir().join(format!("mixmaster-export-{}.wav", std::process::id()))));
     let mut sink = match (output.format, &temp) {
         (Format::Wav, _) => Sink::wav(out, pcm.sr, output.bits)?,
         (Format::Mp3, _) => Sink::mp3(out, pcm.sr, output.kbps)?,
         (Format::Aiff | Format::Flac, Some(t)) => Sink::wav(&t.0, pcm.sr, output.bits)?,
-        // AAC-koderen får 24 bit inn, så det ikke legges på dither før kodingen.
+        // The AAC encoder is fed 24 bit, so no dither is added before encoding.
         (_, Some(t)) => Sink::wav(&t.0, pcm.sr, 24)?,
         (_, None) => unreachable!(),
     };
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dither_holder_nivaet_og_holder_seg_innenfor_en_lsb() {
+    fn dither_keeps_the_level_and_stays_within_one_lsb() {
         let mut q = Quantizer::new(16);
         let v = 0.25f32 + 0.3 / 32_767.0;
         let exact = v * 32_767.0;
@@ -304,14 +304,14 @@ mod tests {
         let mut sum = 0f64;
         for _ in 0..n {
             let s = q.sample(v) as f32;
-            assert!((s - exact).abs() <= 1.5, "utenfor: {s} mot {exact}");
+            assert!((s - exact).abs() <= 1.5, "out of range: {s} vs {exact}");
             sum += s as f64;
         }
         assert!((sum / n as f64 - exact as f64).abs() < 0.01);
     }
 
     #[test]
-    fn klipper_ikke_over_fullt_utslag() {
+    fn does_not_exceed_full_scale() {
         assert_eq!(Quantizer::new(24).sample(1.5), 8_388_607);
         let mut q = Quantizer::new(16);
         for _ in 0..1000 {
@@ -321,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn format_fra_filendelse() {
+    fn format_from_file_extension() {
         assert_eq!(Output::from_path(Path::new("a/b.M4A")).unwrap().format, Format::Aac);
         assert_eq!(Output::from_path(Path::new("x.flac")).unwrap().extension(), "flac");
         assert_eq!(Output::from_path(Path::new("x.aif")).unwrap().extension(), "aiff");

@@ -1,4 +1,4 @@
-//! Tauri-skallet: kommandoene grensesnittet kaller, og økten som holder fil, analyse og lydmotor.
+//! The Tauri shell: the commands the UI calls, and the session holding file, analysis and audio engine.
 
 pub mod engine;
 
@@ -78,7 +78,7 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
     {
         let mut busy = state.busy.lock().unwrap();
         if *busy {
-            return Err("en fil åpnes allerede".into());
+            return Err("a file is already being opened".into());
         }
         *busy = true;
     }
@@ -86,7 +86,7 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
     let busy = state.busy.clone();
     std::thread::spawn(move || {
         let result = (|| -> Result<Ready, String> {
-            // Slipp forrige økt først, så hurtigbufferen kan skrives over.
+            // Drop the previous session first, so the cache can be overwritten.
             *session.lock().unwrap() = None;
             let src = PathBuf::from(&path);
             let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
@@ -94,15 +94,15 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
             let cache = dir.join("pcm.f32");
             let a1 = app.clone();
             let (sr, _) = pcm::decode_to_cache(&src, &cache, &move |f| {
-                let _ = a1.emit("progress", Progress { stage: "Leser lyden", frac: f });
+                let _ = a1.emit("progress", Progress { stage: "Reading audio", frac: f });
             })
-            .map_err(|e| format!("Kunne ikke lese filen: {e}"))?;
+            .map_err(|e| format!("Could not read the file: {e}"))?;
             let pcm = Arc::new(Pcm::open(&cache, sr).map_err(|e| e.to_string())?);
             let a2 = app.clone();
             let an = analysis::analyse(&pcm, &move |f| {
-                let _ = a2.emit("progress", Progress { stage: "Analyserer", frac: f });
+                let _ = a2.emit("progress", Progress { stage: "Analysing", frac: f });
             })
-            .map_err(|e| format!("Analysen feilet: {e}"))?;
+            .map_err(|e| format!("The analysis failed: {e}"))?;
             let analysis = Arc::new(an);
             let (params, restored) = match std::fs::read_to_string(sidecar(&src)).ok().and_then(|t| serde_json::from_str(&t).ok()) {
                 Some(p) => (p, true),
@@ -142,7 +142,7 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
 #[tauri::command]
 fn set_params(state: State<'_, AppState>, params: Params) -> Result<View, String> {
     let mut g = state.session.lock().unwrap();
-    let s = g.as_mut().ok_or("ingen fil er åpen")?;
+    let s = g.as_mut().ok_or("no file is open")?;
     s.params = params;
     let view = apply(s);
     if let Ok(t) = serde_json::to_string_pretty(&s.params) {
@@ -154,7 +154,7 @@ fn set_params(state: State<'_, AppState>, params: Params) -> Result<View, String
 #[tauri::command]
 fn set_listen(state: State<'_, AppState>, processed: bool) -> Result<(), String> {
     let mut g = state.session.lock().unwrap();
-    let s = g.as_mut().ok_or("ingen fil er åpen")?;
+    let s = g.as_mut().ok_or("no file is open")?;
     s.listen_b = processed;
     apply(s);
     Ok(())
@@ -163,7 +163,7 @@ fn set_listen(state: State<'_, AppState>, processed: bool) -> Result<(), String>
 #[tauri::command]
 fn transport(state: State<'_, AppState>, play: bool) -> Result<(), String> {
     let g = state.session.lock().unwrap();
-    let s = g.as_ref().ok_or("ingen fil er åpen")?;
+    let s = g.as_ref().ok_or("no file is open")?;
     if play && s.engine.shared.heard.load(Ordering::Relaxed) as usize >= s.pcm.frames.saturating_sub(1) {
         s.engine.shared.seek.store(0, Ordering::Release);
     }
@@ -174,7 +174,7 @@ fn transport(state: State<'_, AppState>, play: bool) -> Result<(), String> {
 #[tauri::command]
 fn seek(state: State<'_, AppState>, seconds: f64) -> Result<(), String> {
     let g = state.session.lock().unwrap();
-    let s = g.as_ref().ok_or("ingen fil er åpen")?;
+    let s = g.as_ref().ok_or("no file is open")?;
     let frame = (seconds.max(0.0) * s.pcm.sr as f64) as i64;
     s.engine.shared.seek.store(frame.min(s.pcm.frames as i64), Ordering::Release);
     Ok(())
@@ -186,10 +186,10 @@ fn status(state: State<'_, AppState>) -> Status {
     match g.as_ref() {
         None => Status { open: false, pos_s: 0.0, playing: false, peak_l: 0.0, peak_r: 0.0, limiter_db: 0.0, error: None },
         Some(s) => {
-            // Første statuskall etter åpning viser at grensesnittet har mottatt analysen. Logges én gang per økt.
+            // The first status call after opening shows that the UI has received the analysis. Logged once per session.
             static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SEEN.swap(true, Ordering::Relaxed) {
-                eprintln!("mixmaster: grensesnittet er klart, {:.0} s lyd", s.pcm.seconds());
+                eprintln!("mixmaster: UI is ready, {:.0} s of audio", s.pcm.seconds());
             }
             let sh = &s.engine.shared;
             let playing = sh.playing.load(Ordering::Relaxed);
@@ -211,28 +211,28 @@ fn status(state: State<'_, AppState>) -> Status {
 fn export_file(app: AppHandle, state: State<'_, AppState>, path: String, output: export::Output) -> Result<(), String> {
     let (pcm, analysis, params) = {
         let g = state.session.lock().unwrap();
-        let s = g.as_ref().ok_or("ingen fil er åpen")?;
+        let s = g.as_ref().ok_or("no file is open")?;
         s.engine.shared.playing.store(false, Ordering::Relaxed);
         (s.pcm.clone(), s.analysis.clone(), s.params.clone())
     };
     std::thread::spawn(move || {
         let a = app.clone();
         let r = export::render(&pcm, &analysis, &params, Path::new(&path), &output, &move |f| {
-            let _ = a.emit("progress", Progress { stage: "Eksporterer", frac: f });
+            let _ = a.emit("progress", Progress { stage: "Exporting", frac: f });
         });
         match r {
             Ok(rep) => {
                 let _ = app.emit("exported", rep);
             }
             Err(e) => {
-                let _ = app.emit("failed", format!("Eksporten feilet: {e}"));
+                let _ = app.emit("failed", format!("The export failed: {e}"));
             }
         }
     });
     Ok(())
 }
 
-/// Fil gitt på kommandolinjen eller i MIXMASTER_OPEN, slik at appen kan åpnes rett på et opptak.
+/// File given on the command line or in MIXMASTER_OPEN, so the app can open straight onto a recording.
 #[tauri::command]
 fn initial_file() -> Option<String> {
     std::env::var("MIXMASTER_OPEN")
@@ -247,9 +247,9 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![initial_file, open_file, set_params, set_listen, transport, seek, status, export_file])
         .build(tauri::generate_context!())
-        .expect("kunne ikke starte Mixmaster")
+        .expect("could not start Mixmaster")
         .run(|app, event| {
-            // Hurtigbufferen er flere gigabyte for en lang miks. Rydd den når appen avsluttes.
+            // The cache is several gigabytes for a long mix. Clean it up when the app quits.
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 *state.session.lock().unwrap() = None;

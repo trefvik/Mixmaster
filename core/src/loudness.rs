@@ -1,4 +1,4 @@
-//! Loudness etter ITU-R BS.1770: K-vekting, 100 ms-serie, integrert loudness med gating og LRA.
+//! Loudness per ITU-R BS.1770: K-weighting, 100 ms series, integrated loudness with gating, and LRA.
 
 use std::f64::consts::PI;
 
@@ -9,7 +9,7 @@ pub struct Biquad {
 }
 
 impl Biquad {
-    /// Effektrespons |H|² ved frekvens `f`.
+    /// Power response |H|² at frequency `f`.
     pub fn power(&self, f: f64, sr: f64) -> f64 {
         let w = 2.0 * PI * f / sr;
         let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
@@ -21,7 +21,7 @@ impl Biquad {
     }
 }
 
-/// K-vektingens to trinn for en gitt samplingsrate (samme utledning som libebur128).
+/// The two K-weighting stages for a given sample rate (same derivation as libebur128).
 pub fn k_weighting(sr: f64) -> [Biquad; 2] {
     let f0 = 1681.974450955533;
     let g = 3.999843853973347;
@@ -47,14 +47,14 @@ pub fn k_power(f: f64, sr: f64) -> f64 {
     k[0].power(f, sr) * k[1].power(f, sr)
 }
 
-/// K-vektet middeleffekt per kanal i 100 ms-blokker, pluss største prøveverdi.
+/// K-weighted mean power per channel in 100 ms blocks, plus the largest sample value.
 pub fn ms100(samples: &[f32], sr: u32, progress: &dyn Fn(f32)) -> (Vec<[f32; 2]>, f32) {
     let k = k_weighting(sr as f64);
     let hop = (sr / 10) as usize;
     let frames = samples.len() / 2;
     let n = frames / hop;
     let mut out = Vec::with_capacity(n);
-    let mut z = [[[0f64; 2]; 2]; 2]; // [kanal][trinn][tilstand]
+    let mut z = [[[0f64; 2]; 2]; 2]; // [channel][stage][state]
     let mut peak = 0f32;
     for blk in 0..n {
         let mut acc = [0f64; 2];
@@ -68,7 +68,7 @@ pub fn ms100(samples: &[f32], sr: u32, progress: &dyn Fn(f32)) -> (Vec<[f32; 2]>
                 }
                 let mut x = x0 as f64;
                 for (st, bq) in k.iter().enumerate() {
-                    // transponert direkte form II
+                    // transposed direct form II
                     let y = bq.b[0] * x + z[ch][st][0];
                     z[ch][st][0] = bq.b[1] * x - bq.a[0] * y + z[ch][st][1];
                     z[ch][st][1] = bq.b[2] * x - bq.a[1] * y;
@@ -90,7 +90,7 @@ fn lufs(p: f64) -> f64 {
     -0.691 + 10.0 * p.max(1e-20).log10()
 }
 
-/// Integrert loudness av en 100 ms-serie med summert kanaleffekt.
+/// Integrated loudness of a 100 ms series of summed channel power.
 pub fn integrated(power: &[f64]) -> f64 {
     if power.len() < 4 {
         return -70.0;
@@ -108,7 +108,7 @@ pub fn integrated(power: &[f64]) -> f64 {
     lufs(gated.iter().sum::<f64>() / gated.len() as f64)
 }
 
-/// Loudness range (EBU Tech 3342) fra samme serie.
+/// Loudness range (EBU Tech 3342) from the same series.
 pub fn lra(power: &[f64]) -> f64 {
     if power.len() < 30 {
         return 0.0;
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn sine_997hz_full_scale_in_both_channels_is_0_lkfs() {
-        // BS.1770: 997 Hz sinus på 0 dBFS gir -3,01 LKFS i én kanal, altså 0,0 LKFS med samme signal i begge.
+        // BS.1770: a 997 Hz sine at 0 dBFS gives -3.01 LKFS in one channel, so 0.0 LKFS with the same signal in both.
         let sr = 48000u32;
         let n = sr as usize * 5;
         let mut s = Vec::with_capacity(n * 2);
@@ -164,7 +164,7 @@ mod tests {
         }
         let (ms, peak) = ms100(&s, sr, &|_| {});
         let i = integrated(&sum_power(&ms));
-        assert!(i.abs() < 0.1, "fikk {i}");
+        assert!(i.abs() < 0.1, "got {i}");
         assert!(peak > 0.99);
     }
 }

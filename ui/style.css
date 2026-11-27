@@ -48,7 +48,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .prog i { display: block; height: 100%; width: 0; background: var(--acc); transition: width .15s linear; }
 
 #work { flex: 1; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-/* Modulene har fast høyde. Tidslinjen tar den høyden som er til overs, og vinduet har et tak i tauri.conf.json. */
+/* The modules have a fixed height. The timeline takes whatever height is left, and the window has a cap in tauri.conf.json. */
 .tl { flex: 1; min-height: 110px; position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 #tl { position: absolute; left: 12px; top: 10px; width: calc(100% - 24px); height: calc(100% - 18px); cursor: crosshair; }
 
@@ -74,7 +74,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .val { font-family: var(--mono); font-size: 20px; white-space: nowrap; }
 .sub { font-size: 12px; color: var(--dim); margin-top: 2px; }
 .extras { display: flex; flex-direction: column; gap: 5px; margin-top: auto; }
-.row { display: grid; grid-template-columns: 62px minmax(0, 1fr) 76px; align-items: center; gap: 8px; }
+.row { display: grid; grid-template-columns: 74px minmax(0, 1fr) 76px; align-items: center; gap: 8px; }
 .row output { font-family: var(--mono); font-size: 11px; text-align: right; white-space: nowrap; }
 input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: transparent; margin: 0; min-width: 0; width: 100%; }
 input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--line); }

@@ -1,12 +1,12 @@
-//! Limiter med forhåndsvisning (lookahead) og topper målt med 4x oversampling.
-//! Gain regnes av oversamplet toppnivå og legges på det forsinkede signalet.
+//! Lookahead limiter with peaks measured at 4x oversampling.
+//! Gain is computed from the oversampled peak level and applied to the delayed signal.
 
 use std::collections::VecDeque;
 
 const TAPS: usize = 12;
 const PHASES: usize = 4;
 const FIR_DELAY: usize = 6;
-const MARGIN: f32 = 0.9828; // -0,15 dB
+const MARGIN: f32 = 0.9828; // -0.15 dB
 
 pub struct Limiter {
     coef: [[f32; TAPS]; PHASES],
@@ -22,7 +22,7 @@ pub struct Limiter {
     boxsum: f64,
     bpos: usize,
     n: u64,
-    /// Siste gain i lineær skala, til måleren.
+    /// Latest gain in linear scale, for the meter.
     pub gain: f32,
 }
 
@@ -80,7 +80,7 @@ impl Limiter {
         self.gain = 1.0;
     }
 
-    /// `active` av betyr ren forsinkelse, slik at forsinkelsen er lik uansett.
+    /// `active` off means a pure delay, so the latency is the same either way.
     pub fn process(&mut self, l: f32, r: f32, ceiling: f32, active: bool) -> (f32, f32) {
         let x = [l, r];
         let mut peak = 0f32;
@@ -97,7 +97,7 @@ impl Limiter {
         }
         self.hpos = (self.hpos + 1) % TAPS;
 
-        // Litt margin, fordi det korte interpolasjonsfilteret undervurderer de høyeste toppene mellom prøvene.
+        // A little margin, because the short interpolation filter underestimates the highest inter-sample peaks.
         let ceiling = ceiling * MARGIN;
         let req = if active && peak > ceiling { ceiling / peak } else { 1.0 };
         self.env = req.min(self.env * self.release + (1.0 - self.release));
@@ -146,13 +146,13 @@ mod tests {
             let (l, _) = lim.process(v, v, ceiling, true);
             max = max.max(l.abs());
         }
-        assert!(max <= ceiling * 1.02, "topp {max}");
-        // stille signal etterpå slipper uendret gjennom
+        assert!(max <= ceiling * 1.02, "peak {max}");
+        // a quiet signal afterwards passes through unchanged
         let mut last = 0f32;
         for i in 0..sr as usize {
             let v = 0.2 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin();
             last = last.max(lim.process(v, v, ceiling, true).0.abs());
         }
-        assert!(last > 0.19 && last < 0.21, "fikk {last}");
+        assert!(last > 0.19 && last < 0.21, "got {last}");
     }
 }

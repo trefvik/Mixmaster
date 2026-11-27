@@ -1,12 +1,12 @@
 (() => {
   const T = window.__TAURI__;
-  const invoke = T ? T.core.invoke : async () => { throw new Error("mangler backend"); };
+  const invoke = T ? T.core.invoke : async () => { throw new Error("no backend"); };
   const listen = T ? T.event.listen : () => {};
   const $ = (id) => document.getElementById(id);
   const app = $("app");
   const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  const no = (x, d = 1) => { const t = x.toFixed(d); return (parseFloat(t) === 0 ? t.replace("-", "") : t).replace(".", ",").replace("-", "−"); };
-  const sign = (x, d = 1) => (x >= 0 ? "+" : "") + no(x, d);
+  const num = (x, d = 1) => { const t = x.toFixed(d); return (parseFloat(t) === 0 ? t.replace("-", "") : t).replace("-", "−"); };
+  const sign = (x, d = 1) => (x >= 0 ? "+" : "") + num(x, d);
   const clock = (s) => {
     s = Math.max(0, Math.floor(s));
     return Math.floor(s / 3600) + ":" + String(Math.floor(s / 60) % 60).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
@@ -17,29 +17,29 @@
   let st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
 
   const MODS = [
-    { id: "bal", title: "Balanse", on: "balance_on", sub: () => "nivå og fase per periode",
-      knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: (v) => Math.round(v * 100) + " %" },
+    { id: "bal", title: "Balance", on: "balance_on", sub: () => "level and phase per period",
+      knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: (v) => Math.round(v * 100) + "%" },
       extras: [
-        { type: "toggle", key: "phase_on", label: "Fase" },
-        { type: "range", key: "smooth_s", label: "Glatting", min: 15, max: 120, step: 5, fmt: (v) => v + " s" },
-        { type: "range", key: "max_db", label: "Tak", min: 3, max: 24, step: 1, fmt: (v) => v + " dB" },
+        { type: "toggle", key: "phase_on", label: "Phase" },
+        { type: "range", key: "smooth_s", label: "Smoothing", min: 15, max: 120, step: 5, fmt: (v) => v + " s" },
+        { type: "range", key: "max_db", label: "Max", min: 3, max: 24, step: 1, fmt: (v) => v + " dB" },
       ] },
-    { id: "lev", title: "Nivå", on: "level_on", sub: () => "jevner ut mellom låter",
-      knob: { key: "level_amount", min: 0, max: 1, def: 0.5, fmt: (v) => Math.round(v * 100) + " %" },
+    { id: "lev", title: "Level", on: "level_on", sub: () => "evens out between tracks",
+      knob: { key: "level_amount", min: 0, max: 1, def: 0.5, fmt: (v) => Math.round(v * 100) + "%" },
       extras: [
-        { type: "range", key: "level_window_s", label: "Vindu", min: 10, max: 120, step: 5, fmt: (v) => v + " s" },
-        { type: "range", key: "level_max_db", label: "Maks", min: 1, max: 12, step: 0.5, fmt: (v) => "±" + no(v) + " dB" },
+        { type: "range", key: "level_window_s", label: "Window", min: 10, max: 120, step: 5, fmt: (v) => v + " s" },
+        { type: "range", key: "level_max_db", label: "Max", min: 1, max: 12, step: 0.5, fmt: (v) => "±" + num(v) + " dB" },
       ] },
     { id: "lou", title: "Loudness", on: "loud_on", sub: () => (V ? "gain " + sign(V.static_gain_db) + " dB" : ""),
-      knob: { key: "target_lufs", min: -20, max: -9, def: -14, step: 0.5, fmt: (v) => no(v) + " LUFS" },
-      extras: [{ type: "range", key: "ceiling_db", label: "Tak", min: -3, max: -0.1, step: 0.1, fmt: (v) => no(v) + " dBTP" }] },
-    { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "kutter under",
+      knob: { key: "target_lufs", min: -20, max: -9, def: -14, step: 0.5, fmt: (v) => num(v) + " LUFS" },
+      extras: [{ type: "range", key: "ceiling_db", label: "Ceiling", min: -3, max: -0.1, step: 0.1, fmt: (v) => num(v) + " dBTP" }] },
+    { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "cuts below",
       knob: { key: "rumble_hz", min: 10, max: 60, def: 20, step: 1, fmt: (v) => Math.round(v) + " Hz" }, extras: [] },
-    { id: "clk", title: "Klikk", soon: "Kommer: riper som følger omdreiningen" },
-    { id: "hum", title: "Brum", soon: "Kommer: fjernes bare når brum er påvist" },
+    { id: "clk", title: "Clicks", soon: "Coming: scratches that repeat every revolution" },
+    { id: "hum", title: "Hum", soon: "Coming: removed only when hum is detected" },
   ];
 
-  // ---------- moduler ----------
+  // ---------- modules ----------
   const grid = $("grid");
   MODS.forEach((m) => {
     const d = document.createElement("div");
@@ -51,7 +51,7 @@
       return;
     }
     d.innerHTML =
-      `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span><button class="sw" aria-label="Av/på ${m.title}"></button></div>` +
+      `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span><button class="sw" aria-label="${m.title} on/off"></button></div>` +
       `<canvas class="viz"></canvas>` +
       `<div class="knobrow"><svg class="knob" viewBox="0 0 64 64"><circle class="body" cx="32" cy="32" r="25"/><path class="arc"/><line class="ptr" x1="32" y1="20" x2="32" y2="10"/></svg>` +
       `<div><div class="val"></div><div class="sub"></div></div></div><div class="extras"></div>`;
@@ -101,14 +101,14 @@
       m.val.textContent = kn.fmt(P[kn.key]);
       m.subEl.textContent = m.sub();
       m.extras.forEach((x) => {
-        if (x.type === "toggle") { x.btn.textContent = P[x.key] ? "PÅ" : "AV"; x.btn.classList.toggle("on", P[x.key]); }
+        if (x.type === "toggle") { x.btn.textContent = P[x.key] ? "ON" : "OFF"; x.btn.classList.toggle("on", P[x.key]); }
         else { x.inp.value = P[x.key]; x.out.textContent = x.fmt(P[x.key]); }
       });
     });
     $("match").checked = P.match_ab;
   }
 
-  // ---------- innstillinger til motoren ----------
+  // ---------- settings to the engine ----------
   let pushing = false, dirty = false;
   function set(key, value) {
     if (!P) return;
@@ -129,7 +129,7 @@
     pushing = false;
   }
 
-  // ---------- tidslinje ----------
+  // ---------- timeline ----------
   let staticLayer = null;
   function fit(c) {
     const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
@@ -174,7 +174,7 @@
       g.fillStyle = color;
       cols(arr, w, maxAbs).forEach((v, x) => { const bh = Math.max(1, Math.min(1, v / 20) * hB); g.fillRect(x, yB - bh, 1, bh); });
     };
-    // Kurven du hører er den tydelige. Fargene er de samme som på A og B.
+    // The curve you are hearing is the prominent one. The colours match A and B.
     if (listenB) {
       path(V.loud_before, dim, 1);
       path(V.loud_after, ink, 1.3);
@@ -211,7 +211,7 @@
   tl.onpointermove = (e) => { if (scrub) seekAt(e); };
   tl.onpointerup = tl.onpointercancel = () => { scrub = false; };
 
-  // ---------- små visninger som viser hva hver modul gjør akkurat nå ----------
+  // ---------- small displays showing what each module is doing right now ----------
   function drawViz() {
     if (!V || !P || !info) return;
     const ink = css("--ink"), dim = css("--dim"), line = css("--line"), acc = css("--acc"), mono = "10px " + css("--mono");
@@ -229,9 +229,9 @@
         g.strokeRect(xr + 0.5, h - 4 - hh(before) + 0.5, bw, hh(before));
         g.fillStyle = ink; g.fillRect(xl, h - 4 - hh(-after), bw, hh(-after));
         g.fillStyle = acc; g.fillRect(xr, h - 4 - hh(after), bw, hh(after));
-        g.fillStyle = css("--panel"); g.fillText("V", xl + 10, h - 8); g.fillText("H", xr + 10, h - 8);
+        g.fillStyle = css("--panel"); g.fillText("L", xl + 10, h - 8); g.fillText("R", xr + 10, h - 8);
         g.fillStyle = dim;
-        g.fillText("BASS V−H HER", xr + bw + 14, 14);
+        g.fillText("BASS L−R HERE", xr + bw + 14, 14);
         g.fillStyle = ink; g.font = "13px " + css("--mono");
         g.fillText(sign(before) + " → " + sign(after) + " dB", xr + bw + 14, 34);
       } else if (m.id === "lev") {
@@ -246,7 +246,7 @@
         g.stroke();
         g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(w / 2 + 0.5, 2); g.lineTo(w / 2 + 0.5, h - 2); g.stroke();
         g.fillStyle = dim; g.fillText("±5 MIN", 2, 10);
-        g.fillStyle = ink; g.fillText(sign(V.level_gain[bi] || 0) + " dB NÅ", w / 2 + 6, 10);
+        g.fillStyle = ink; g.fillText(sign(V.level_gain[bi] || 0) + " dB NOW", w / 2 + 6, 10);
       } else if (m.id === "rum") {
         const fx = (f) => (Math.log(f / 5) / Math.log(200 / 5)) * w;
         g.strokeStyle = line; g.beginPath(); g.moveTo(0, 8.5); g.lineTo(w, 8.5); g.stroke();
@@ -263,10 +263,10 @@
         g.strokeStyle = line; g.strokeRect(2.5, y + 0.5, w - 5, bh);
         g.fillStyle = acc; g.fillRect(2, y, x(V.predicted_lufs) - 2, bh + 1);
         g.fillStyle = ink; g.fillRect(x(V.original_lufs) - 1, y - 4, 2, bh + 9);
-        g.fillStyle = dim; g.fillText("ORIGINAL " + no(V.original_lufs) + " LUFS", 2, 10);
+        g.fillStyle = dim; g.fillText("ORIGINAL " + num(V.original_lufs) + " LUFS", 2, 10);
         const lim = st.limiter_db < -0.05;
         g.fillStyle = lim ? acc : dim;
-        g.fillText(lim ? "LIMITER " + no(st.limiter_db) + " dB" : "LIMITER HVILER", 2, h - 4);
+        g.fillText(lim ? "LIMITER " + num(st.limiter_db) + " dB" : "LIMITER IDLE", 2, h - 4);
       }
     });
   }
@@ -275,11 +275,11 @@
   function renderStats() {
     if (!info) { $("stats").textContent = ""; $("file").textContent = ""; return; }
     $("file").textContent = info.name;
-    $("stats").innerHTML = `ORIGINAL <b>${no(info.integrated)} LUFS</b> · LRA ${no(info.lra)} · TOPP ${no(info.peak_db)} dBFS &nbsp;→&nbsp; ETTER <b>${no(V.predicted_lufs)} LUFS</b>`;
+    $("stats").innerHTML = `ORIGINAL <b>${num(info.integrated)} LUFS</b> · LRA ${num(info.lra)} · PEAK ${num(info.peak_db)} dBFS &nbsp;→&nbsp; AFTER <b>${num(V.predicted_lufs)} LUFS</b>`;
   }
   async function tick() {
     if (info && !exporting) {
-      try { st = await invoke("status"); } catch (e) { /* venter */ }
+      try { st = await invoke("status"); } catch (e) { /* waiting */ }
       if (st.error && st.error !== shownError) { shownError = st.error; toast(st.error); }
       app.classList.toggle("playing", st.playing);
       $("time").textContent = clock(st.pos_s) + " / " + clock(info.seconds);
@@ -315,7 +315,7 @@
   });
   window.addEventListener("resize", () => { staticLayer = null; });
 
-  // ---------- åpne, eksport, meldinger ----------
+  // ---------- open, export, messages ----------
   let toastTimer = null;
   function toast(msg, sticky) {
     const t = $("toast");
@@ -326,21 +326,21 @@
   function openPath(p) {
     info = null; V = null; P = null; shownError = null;
     app.classList.add("busy", "empty");
-    $("dropText").textContent = "Leser lyden"; $("dropSub").textContent = p.split("/").pop(); $("progBar").style.width = "0%";
+    $("dropText").textContent = "Reading audio"; $("dropSub").textContent = p.split("/").pop(); $("progBar").style.width = "0%";
     renderStats();
     invoke("open_file", { path: p }).catch((e) => fail(String(e)));
   }
   function fail(msg) {
     exporting = false;
     app.classList.remove("busy");
-    if (!info) { app.classList.add("empty"); $("dropText").textContent = "Slipp et opptak her"; $("dropSub").textContent = "eller trykk ÅPNE · wav, flac, mp3, m4a, aiff"; }
+    if (!info) { app.classList.add("empty"); $("dropText").textContent = "Drop a recording here"; $("dropSub").textContent = "or press OPEN · wav, flac, mp3, m4a, aiff"; }
     toast(msg);
   }
   $("open").onclick = async () => {
-    const p = await T.dialog.open({ multiple: false, filters: [{ name: "Lyd", extensions: ["wav", "flac", "mp3", "m4a", "aif", "aiff"] }] });
+    const p = await T.dialog.open({ multiple: false, filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a", "aif", "aiff"] }] });
     if (p) openPath(typeof p === "string" ? p : p.path);
   };
-  // Format og kvalitet for eksport. Valget gjelder appen, ikke den enkelte filen.
+  // Export format and quality. The choice belongs to the app, not to the individual file.
   const FORMATS = [
     { id: "wav", name: "WAV", ext: "wav", key: "bits", unit: "BIT", opts: [16, 24] },
     { id: "aiff", name: "AIFF", ext: "aiff", key: "bits", unit: "BIT", opts: [16, 24] },
@@ -350,11 +350,11 @@
   ];
   let out = { format: "wav", bits: 24, kbps: 320 };
   try {
-    const o = JSON.parse(localStorage.getItem("eksport") || "{}");
+    const o = JSON.parse(localStorage.getItem("export") || "{}");
     if (FORMATS.some((f) => f.id === o.format)) out.format = o.format;
     if ([16, 24].includes(o.bits)) out.bits = o.bits;
     if ([192, 256, 320].includes(o.kbps)) out.kbps = o.kbps;
-  } catch (e) { /* standardvalget brukes */ }
+  } catch (e) { /* the default is used */ }
   const fmtNow = () => FORMATS.find((f) => f.id === out.format);
   function popOpen(on) {
     $("fmtPop").classList.toggle("open", on);
@@ -368,7 +368,7 @@
       items.forEach((it) => {
         const b = document.createElement("button");
         b.textContent = it.label; b.classList.toggle("on", isOn(it));
-        b.onclick = () => { pick(it); try { localStorage.setItem("eksport", JSON.stringify(out)); } catch (e) { /* huskes ikke til neste gang */ } renderFmt(); };
+        b.onclick = () => { pick(it); try { localStorage.setItem("export", JSON.stringify(out)); } catch (e) { /* not remembered for next time */ } renderFmt(); };
         el.appendChild(b);
       });
     };
@@ -385,12 +385,12 @@
     const path = await T.dialog.save({ defaultPath: info.path.replace(/\.[^./]+$/, "") + " – master." + f.ext, filters: [{ name: f.name, extensions: [f.ext] }] });
     if (!path) return;
     exporting = true; app.classList.add("busy"); app.classList.remove("playing");
-    toast("Eksporterer 0 %", true);
+    toast("Exporting 0%", true);
     invoke("export_file", { path, output: out }).catch((e) => fail(String(e)));
   };
   listen("progress", (e) => {
     const { stage, frac } = e.payload;
-    if (exporting) toast(stage + " " + Math.round(frac * 100) + " %", true);
+    if (exporting) toast(stage + " " + Math.round(frac * 100) + "%", true);
     else { $("dropText").textContent = stage; $("progBar").style.width = frac * 100 + "%"; }
   });
   listen("ready", (e) => {
@@ -399,13 +399,13 @@
     app.classList.remove("busy", "empty");
     $("abA").classList.remove("on"); $("abB").classList.add("on");
     renderMods(); renderStats();
-    toast(info.restored ? "Innstillingene fra forrige økt er hentet inn" : "Analysen er et forslag. Skru til det låter riktig.");
+    toast(info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
   });
   listen("failed", (e) => fail(String(e.payload)));
   listen("exported", (e) => {
     const r = e.payload;
     exporting = false; app.classList.remove("busy");
-    toast(`Eksportert · ${no(r.lufs)} LUFS · topp ${no(r.true_peak_db)} dBTP · LRA ${no(r.lra)} · ${Math.round(r.seconds)} s`);
+    toast(`Exported · ${num(r.lufs)} LUFS · peak ${num(r.true_peak_db)} dBTP · LRA ${num(r.lra)} · ${Math.round(r.seconds)} s`);
   });
   if (T) {
     T.webview.getCurrentWebview().onDragDropEvent((ev) => {

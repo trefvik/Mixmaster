@@ -1,5 +1,5 @@
-//! Lydkjeden: tidsvarierende EQ og fase per kanal (STFT med overlap-add), rumble-filter,
-//! nivåjevning, fast gain og limiter. Samme kode brukes til avspilling og eksport.
+//! The audio chain: time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
+//! level evening, static gain and limiter. The same code is used for playback and export.
 
 use std::sync::Arc;
 
@@ -34,7 +34,7 @@ pub struct Chain {
     pos: i64,
     limiter: Limiter,
     last_gain: Option<f32>,
-    /// Toppnivå ut per kanal for siste hopp, og limiterens gain. Til målerne.
+    /// Output peak per channel for the last hop, and the limiter gain. For the meters.
     pub peak: [f32; 2],
     pub limiter_gain: f32,
 }
@@ -91,12 +91,12 @@ impl Chain {
         }
     }
 
-    /// Forsinkelse i rammer fra inn til ut.
+    /// Latency in frames from input to output.
     pub fn latency(&self) -> usize {
         NFFT - HOP + self.limiter.delay()
     }
 
-    /// Nullstill tilstanden. `pos` er rammeindeksen til neste hopp som mates inn.
+    /// Reset the state. `pos` is the frame index of the next hop to be fed in.
     pub fn reset(&mut self, pos: usize) {
         for ch in 0..2 {
             self.inbuf[ch].iter_mut().for_each(|v| *v = 0.0);
@@ -118,7 +118,7 @@ impl Chain {
         10f32.powf((d.gain_db[i] * (1.0 - f) + d.gain_db[j] * f) / 20.0)
     }
 
-    /// Behandler ett hopp. `input` og `out` har HOP rammer, interleaved.
+    /// Processes one hop. `input` and `out` hold HOP frames, interleaved.
     pub fn process_hop(&mut self, input: &[f32], d: &Derived, out: &mut [f32]) {
         let bins = NFFT / 2 + 1;
         let has_eq = !d.g.is_empty() && d.blocks > 0;
@@ -190,7 +190,7 @@ impl Chain {
             self.ola[ch][NFFT - HOP..].iter_mut().for_each(|v| *v = 0.0);
         }
 
-        // Gain (nivåjevning og fast gain) glir lineært over hoppet, deretter limiter.
+        // Gain (level evening and static gain) ramps linearly across the hop, then the limiter.
         let out_frame = self.pos - (NFFT - HOP) as i64;
         let g1 = self.gain_at(d, out_frame + HOP as i64);
         let g0 = self.last_gain.unwrap_or(g1);

@@ -1,14 +1,14 @@
-//! Fra målt kanalforskjell til korreksjonskurver: nivå (dB) og fase (radianer) per blokk, bånd og kanal.
+//! From measured channel difference to correction curves: level (dB) and phase (radians) per block, band and channel.
 
 use crate::analysis::{Analysis, BLOCK_S};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CurveParams {
-    /// Glattetid i sekunder. Median over tid bevarer brå skift mellom platespillere.
+    /// Smoothing time in seconds. A median over time preserves abrupt switches between turntables.
     pub smooth_s: f32,
-    /// Under dette deles korreksjonen likt på kanalene.
+    /// Below this the correction is split evenly between the channels.
     pub small_db: f32,
-    /// Over small_db + span_db løftes bare den svake kanalen.
+    /// Above small_db + span_db only the weak channel is lifted.
     pub span_db: f32,
     pub max_db: f32,
     pub coh_low: f32,
@@ -24,11 +24,11 @@ impl Default for CurveParams {
 pub struct Curves {
     pub blocks: usize,
     pub bands: usize,
-    /// Glattet forskjell venstre minus høyre i dB, [blokk][bånd].
+    /// Smoothed difference left minus right in dB, [block][band].
     pub d: Vec<f32>,
-    /// Nivåkorreksjon i dB, [blokk][bånd][kanal].
+    /// Level correction in dB, [block][band][channel].
     pub g: Vec<f32>,
-    /// Fasekorreksjon i radianer, [blokk][bånd][kanal].
+    /// Phase correction in radians, [block][band][channel].
     pub ph: Vec<f32>,
 }
 
@@ -77,7 +77,7 @@ pub fn compute(a: &Analysis, p: &CurveParams) -> Curves {
         k += 1;
     }
 
-    // Stille blokker arver forrige gyldige måling.
+    // Silent blocks inherit the previous valid measurement.
     let totals: Vec<f32> = (0..blocks).map(|t| (0..bands).map(|b| a.pw_at(t, b, 0) + a.pw_at(t, b, 1)).sum()).collect();
     let mut sorted = totals.clone();
     sorted.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
@@ -116,7 +116,7 @@ pub fn compute(a: &Analysis, p: &CurveParams) -> Curves {
         let (gl, gr) = if dv > 0.0 { (strong, weak) } else { (-weak, -strong) };
         g[i * 2] = gl.clamp(-p.max_db, p.max_db);
         g[i * 2 + 1] = gr.clamp(-p.max_db, p.max_db);
-        // Målt fase: høyre foran venstre er positiv. Brukes bare der kanalene henger sammen og nivåfeilen er stor.
+        // Measured phase: right ahead of left is positive. Only used where the channels are coherent and the level error is large.
         let phi = im[i].atan2(re[i]);
         let trust = (((re[i] * re[i] + im[i] * im[i]).sqrt() - p.coh_low) / p.coh_span).clamp(0.0, 1.0);
         pc[i] = phi * trust * share;
@@ -133,7 +133,7 @@ pub fn compute(a: &Analysis, p: &CurveParams) -> Curves {
     Curves { blocks, bands, d, g, ph }
 }
 
-/// Gjennomsnittlig forskjell (dB) per blokk i et frekvensområde, til tidslinjen.
+/// Mean difference (dB) per block within a frequency range, for the timeline.
 pub fn band_mean(c: &Curves, centers: &[f32], lo: f32, hi: f32) -> Vec<f32> {
     let idx: Vec<usize> = centers.iter().enumerate().filter(|(_, &f)| f >= lo && f <= hi).map(|(i, _)| i).collect();
     (0..c.blocks)
