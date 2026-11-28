@@ -12,7 +12,8 @@ import re
 import subprocess
 
 APP = "mixmaster"
-TARGET = "aarch64-apple-darwin"
+# The app is universal, so it holds what both halves link to.
+TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 OUT = "THIRD-PARTY-NOTICES.txt"
 FILES = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|UNLICEN[CS]E)", re.I)
 
@@ -33,21 +34,24 @@ macOS and are not included in the app.
 
 def main():
     env = dict(os.environ, PATH=os.path.expanduser("~/.cargo/bin") + ":" + os.environ["PATH"])
-    meta = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--filter-platform", TARGET], env=env))
-    packages = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    local = set(meta["workspace_members"])
+    packages, used = {}, set()
+    for target in TARGETS:
+        meta = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--format-version", "1", "--filter-platform", target], env=env))
+        packages.update({p["id"]: p for p in meta["packages"]})
+        nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+        local = set(meta["workspace_members"])
 
-    # Everything the app links to. Build and development dependencies never end up in the app.
-    todo = [i for i in local if packages[i]["name"] == APP]
-    seen = set(todo)
-    while todo:
-        for dep in nodes[todo.pop()]["deps"]:
-            if any(k["kind"] is None for k in dep["dep_kinds"]) and dep["pkg"] not in seen:
-                seen.add(dep["pkg"])
-                todo.append(dep["pkg"])
-    used = sorted((packages[i] for i in seen - local), key=lambda p: (p["name"].lower(), p["version"]))
+        # Everything the app links to. Build and development dependencies never end up in the app.
+        todo = [i for i in local if packages[i]["name"] == APP]
+        seen = set(todo)
+        while todo:
+            for dep in nodes[todo.pop()]["deps"]:
+                if any(k["kind"] is None for k in dep["dep_kinds"]) and dep["pkg"] not in seen:
+                    seen.add(dep["pkg"])
+                    todo.append(dep["pkg"])
+        used |= seen - local
+    used = sorted((packages[i] for i in used), key=lambda p: (p["name"].lower(), p["version"]))
 
     texts = {}    # hash -> text
     users = {}    # hash -> packages using that text
