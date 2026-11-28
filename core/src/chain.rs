@@ -1,4 +1,4 @@
-//! The audio chain: click repair, time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
+//! The audio chain: click repair, feedback howl cuts, time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
 //! level evening, static gain and limiter. The same code is used for playback and export.
 
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
 use crate::analysis::BLOCK_S;
 use crate::clicks;
+use crate::howl;
 use crate::limiter::Limiter;
 use crate::params::Derived;
 
@@ -34,6 +35,8 @@ pub struct Chain {
     pb: Vec<f32>,
     pos: i64,
     limiter: Limiter,
+    howl: howl::Bank,
+    pre: Vec<f32>,
     last_gain: Option<f32>,
     /// Output peak per channel for the last hop, and the limiter gain. For the meters.
     pub peak: [f32; 2],
@@ -86,6 +89,8 @@ impl Chain {
             pb: vec![0.0; nb * 2],
             pos: 0,
             limiter: Limiter::new(sr),
+            howl: howl::Bank::new(sr),
+            pre: vec![0.0; HOP * 2],
             last_gain: None,
             peak: [0.0; 2],
             limiter_gain: 1.0,
@@ -94,7 +99,7 @@ impl Chain {
 
     /// Latency in frames from input to output.
     pub fn latency(&self) -> usize {
-        NFFT - HOP + self.limiter.delay()
+        self.howl.latency() + NFFT - HOP + self.limiter.delay()
     }
 
     /// Reset the state. `pos` is the frame index of the next hop to be fed in.
@@ -104,6 +109,7 @@ impl Chain {
             self.ola[ch].iter_mut().for_each(|v| *v = 0.0);
         }
         self.limiter.reset();
+        self.howl.reset();
         self.pos = pos as i64;
         self.last_gain = None;
     }
@@ -121,6 +127,16 @@ impl Chain {
 
     /// Processes one hop. `input` and `out` hold HOP frames, interleaved.
     pub fn process_hop(&mut self, input: &[f32], d: &Derived, out: &mut [f32]) {
+        // Feedback howls are cut in the time domain first: they need a far narrower cut than the FFT can make.
+        let mut pre = std::mem::take(&mut self.pre);
+        pre.copy_from_slice(input);
+        // Always through the bank, even without howls, so the delay through the chain never changes.
+        self.howl.process(&d.notches, self.sr, self.pos, &mut pre, d.howl_listen);
+        self.process_inner(&pre, d, out);
+        self.pre = pre;
+    }
+
+    fn process_inner(&mut self, input: &[f32], d: &Derived, out: &mut [f32]) {
         let bins = NFFT / 2 + 1;
         let has_eq = !d.g.is_empty() && d.blocks > 0;
         let has_ph = !d.ph.is_empty() && d.blocks > 0;
@@ -135,7 +151,8 @@ impl Chain {
             }
         }
         if has_eq {
-            let center = self.pos + HOP as i64 - (NFFT / 2) as i64;
+            // The audio here is the howl bank's delay behind the input.
+            let center = self.pos - self.howl.latency() as i64 + HOP as i64 - (NFFT / 2) as i64;
             let t = center as f64 / self.sr as f64;
             let ti = (t / BLOCK_S - 0.5).clamp(0.0, (d.blocks - 1) as f64);
             let a = (ti as usize).min(d.blocks.saturating_sub(2));
@@ -192,7 +209,7 @@ impl Chain {
         }
 
         // Gain (level evening and static gain) ramps linearly across the hop, then the limiter.
-        let out_frame = self.pos - (NFFT - HOP) as i64;
+        let out_frame = self.pos - self.howl.latency() as i64 - (NFFT - HOP) as i64;
         let g1 = self.gain_at(d, out_frame + HOP as i64);
         let g0 = self.last_gain.unwrap_or(g1);
         self.last_gain = Some(g1);

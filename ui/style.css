@@ -52,14 +52,23 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tl { flex: 1; min-height: 110px; position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 #tl { position: absolute; left: 12px; top: 10px; width: calc(100% - 24px); height: calc(100% - 18px); cursor: crosshair; }
 
-.grid { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+/* The tray: modules side by side in the order the audio goes through them. It scrolls sideways when they do not
+   fit, and a module that is off folds down to its name and switch. */
+.grid { flex: none; display: flex; gap: 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-bottom: 2px; }
+.grid > .mod { flex: 1 0 214px; min-width: 0; transition: flex-basis .25s cubic-bezier(.3, 1.2, .5, 1), flex-grow .25s; }
+.grid > .mod.off { flex: 0 0 52px; padding: 12px 0; align-items: center; }
+.grid.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
+.grid.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
+.grid.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+.mod.off > :not(.head) { display: none; }
+.mod.off .head { flex-direction: column-reverse; justify-content: flex-end; gap: 14px; height: 100%; }
+.mod.off .ttl { writing-mode: vertical-rl; transform: rotate(180deg); flex-direction: row-reverse; color: var(--dim); }
+
 .mod { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.mod.soon { opacity: .5; grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 16px; padding: 10px 12px; }
-.mod.soon .sub { margin: 0; }
 .head { display: flex; justify-content: space-between; align-items: center; }
 .ttl { font-family: var(--mono); font-size: 12px; letter-spacing: .16em; text-transform: uppercase; display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .led { width: 8px; height: 8px; border-radius: 50%; background: var(--line); transition: background .15s, box-shadow .15s; }
-.mod:not(.off):not(.soon) .led { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+.mod:not(.off) .led { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
 .sw { width: 40px; height: 22px; border-radius: 11px; border: 1px solid var(--line); background: var(--bg); position: relative; padding: 0; }
 .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); transition: transform .2s cubic-bezier(.3, 1.7, .5, 1), background .2s; }
 .mod:not(.off) .sw::after { transform: translateX(18px); background: var(--ink); }
@@ -71,10 +80,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .knob .body { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
 .knob .arc { fill: none; stroke: var(--acc); stroke-width: 4; stroke-linecap: round; }
 .knob .ptr { stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
-.val { font-family: var(--mono); font-size: 20px; white-space: nowrap; }
+.val { font-family: var(--mono); font-size: 18px; white-space: nowrap; }
 .sub { font-size: 12px; color: var(--dim); margin-top: 2px; }
-.extras { display: flex; flex-direction: column; gap: 5px; margin-top: auto; }
-.row { display: grid; grid-template-columns: 66px minmax(0, 1fr) 60px; align-items: center; gap: 6px; }
+/* The rows of a module share columns, so their sliders line up whatever the labels. */
+.extras { display: grid; grid-template-columns: max-content minmax(32px, 1fr) max-content; column-gap: 8px; row-gap: 5px; align-items: center; margin-top: auto; }
+.row { display: contents; }
 .row output { font-family: var(--mono); font-size: 11px; text-align: right; white-space: nowrap; }
 input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: transparent; margin: 0; min-width: 0; width: 100%; }
 input[type=range]::-webkit-slider-runnable-track { height: 2px; background: var(--line); }

@@ -1,5 +1,5 @@
 //! One pass over the whole file: power and cross-spectrum per channel in third-octave bands for each 5 s block,
-//! K-weighted loudness per 100 ms, and click candidates. Everything else is derived from this without reading the audio again.
+//! K-weighted loudness per 100 ms, click candidates and feedback howl candidates. Everything else is derived from this without reading the audio again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9,6 +9,7 @@ use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
 use crate::clicks::{self, Click};
+use crate::howl::{self, Howls};
 use crate::loudness;
 use crate::pcm::Pcm;
 
@@ -37,6 +38,9 @@ pub struct Analysis {
     /// Click candidates, sorted by frame. The settings pick among them.
     #[serde(default)]
     pub clicks: Vec<Click>,
+    /// Feedback howl candidates. The settings pick among them.
+    #[serde(default)]
+    pub howls: Howls,
 }
 
 impl Analysis {
@@ -60,7 +64,8 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
         return Err(anyhow!("the recording is too short to analyse"));
     }
     let (ms100, peak) = loudness::ms100(samples, sr, &|p| progress(p * 0.2));
-    let clicks = clicks::detect(samples, sr, &|p| progress(0.2 + p * 0.2));
+    let clicks = clicks::detect(samples, sr, &|p| progress(0.2 + p * 0.15));
+    let howls = howl::detect(samples, sr, &|p| progress(0.35 + p * 0.1));
     let power = loudness::sum_power(&ms100);
 
     let centers: Vec<f32> = CENTERS.iter().copied().filter(|&c| c * 2f32.powf(1.0 / 6.0) < sr as f32 / 2.0).collect();
@@ -128,7 +133,7 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
                 }
                 let d = done.fetch_add(1, Ordering::Relaxed);
                 if d % 16 == 0 {
-                    progress(0.4 + 0.6 * d as f32 / blocks as f32);
+                    progress(0.45 + 0.55 * d as f32 / blocks as f32);
                 }
                 (pw, cr)
             },
@@ -154,5 +159,6 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
         ms100,
         peak,
         clicks,
+        howls,
     })
 }

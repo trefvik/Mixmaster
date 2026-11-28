@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, BLOCK_S};
 use crate::clicks::{self, Click};
+use crate::howl::{self, Notch};
 use crate::curves::{self, CurveParams};
 use crate::loudness;
 
@@ -27,6 +28,15 @@ pub struct Params {
     pub click_max_ms: f32,
     /// Play only what the click repair takes away.
     pub click_listen: bool,
+    pub howl_on: bool,
+    /// 0–1: how much of each howl's height above the music is cut away. At 1 it is cut down to the music.
+    pub howl_amount: f32,
+    /// 0–1: how sure the detector must be. Higher takes tones that stand out less and are less one-sided.
+    pub howl_sensitivity: f32,
+    /// Play only what the howl cuts take away.
+    pub howl_listen: bool,
+    /// Howls the user has switched off, by `Howl::id`.
+    pub howl_off: Vec<u64>,
     pub level_on: bool,
     /// 0–1: how much of the difference between tracks is evened out.
     pub level_amount: f32,
@@ -53,6 +63,11 @@ impl Default for Params {
             click_amount: 0.5,
             click_max_ms: 1.0,
             click_listen: false,
+            howl_on: true,
+            howl_amount: 1.0,
+            howl_sensitivity: 0.5,
+            howl_listen: false,
+            howl_off: Vec::new(),
             level_on: false,
             level_amount: 0.5,
             level_window_s: 40.0,
@@ -79,6 +94,9 @@ pub struct Derived {
     pub clicks: Vec<Click>,
     /// Feed the chain with what the repair removes instead of the repaired audio.
     pub click_listen: bool,
+    /// Cuts that follow each chosen feedback howl. Empty when the module is off.
+    pub notches: Vec<Notch>,
+    pub howl_listen: bool,
     /// Level evening plus static gain, in dB per 100 ms.
     pub gain_db: Vec<f32>,
     pub limiter_on: bool,
@@ -107,6 +125,26 @@ pub struct View {
     /// display, which marks each click where the stylus was.
     pub click_times: Vec<f32>,
     pub click_ch: Vec<u8>,
+    /// The howls found at the current sensitivity, also those switched off: start and end in seconds, channel and
+    /// frequency.
+    pub howls: Vec<HowlView>,
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct HowlView {
+    pub id: u64,
+    pub start: f32,
+    pub end: f32,
+    pub ch: u8,
+    pub hz: f32,
+    pub off: bool,
+}
+
+/// The weakest howl taken at a given sensitivity: how far above the spectrum around it the tone must stand, and
+/// how much louder it must be in one channel than in the other, both in dB.
+pub fn howl_thresholds(sensitivity: f32) -> (f32, f32) {
+    let s = sensitivity.clamp(0.0, 1.0);
+    (45.0 - 20.0 * s, 16.0 - 10.0 * s)
 }
 
 fn lufs(p: f64) -> f32 {
@@ -157,6 +195,27 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     } else {
         Vec::new()
     };
+    let (min_prom, min_asym) = howl_thresholds(p.howl_sensitivity);
+    let chosen: Vec<&howl::Howl> = if p.howl_on {
+        a.howls.list.iter().filter(|h| h.fundamental.max_prom() >= min_prom && h.fundamental.asymmetry() >= min_asym).collect()
+    } else {
+        Vec::new()
+    };
+    let notches = howl::notches(&a.howls, a.sr, chosen.iter().copied().filter(|h| !p.howl_off.contains(&h.id())), p.howl_amount);
+    let howl_view: Vec<HowlView> = chosen
+        .iter()
+        .map(|h| {
+            let t = &h.fundamental;
+            HowlView {
+                id: h.id(),
+                start: t.start as f32 * a.howls.hop_s,
+                end: t.end() as f32 * a.howls.hop_s,
+                ch: t.ch,
+                hz: t.mean_freq(),
+                off: p.howl_off.contains(&h.id()),
+            }
+        })
+        .collect();
     let mut click_blocks = vec![0u32; blocks];
     let blk = (BLOCK_S * sr) as u64;
     for c in &click_list {
@@ -256,6 +315,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         clicks: click_blocks,
         click_times: click_list.iter().map(|c| (c.frame as f64 / sr) as f32).collect(),
         click_ch: click_list.iter().map(|c| c.ch).collect(),
+        howls: howl_view,
     };
 
     if bypass {
@@ -269,6 +329,8 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
             rumble_hz: 0.0,
             clicks: Vec::new(),
             click_listen: false,
+            notches: Vec::new(),
+            howl_listen: false,
             gain_db: vec![match_gain; n.max(1)],
             limiter_on: p.match_ab && match_gain > 0.0,
             ceiling: 10f32.powf(p.ceiling_db / 20.0),
@@ -286,6 +348,8 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         rumble_hz,
         click_listen: p.click_listen && !click_list.is_empty(),
         clicks: click_list,
+        howl_listen: p.howl_listen && !notches.is_empty(),
+        notches,
         gain_db: lev.iter().map(|v| v + static_gain as f32).collect(),
         limiter_on: p.loud_on,
         ceiling: 10f32.powf(p.ceiling_db / 20.0),

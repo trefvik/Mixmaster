@@ -5,6 +5,7 @@ pub mod chain;
 pub mod clicks;
 pub mod curves;
 pub mod export;
+pub mod howl;
 pub mod limiter;
 pub mod loudness;
 pub mod params;

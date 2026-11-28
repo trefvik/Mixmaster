@@ -19,22 +19,33 @@
   let info = null, P = null, V = null, listenB = true, exporting = false, shownError = null;
   let st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
 
+  // In the order the audio goes through them. Rumble and Balance share one FFT pass, Level and Loudness one gain.
+  const pct = (v) => Math.round(v * 100) + "%";
+  const howlsOn = () => (V && V.howls ? V.howls.filter((h) => !h.off).length : 0);
   const MODS = [
     { id: "clk", title: "Clicks", on: "click_on", sub: () => (V ? count(V.click_count) + " clicks in the mix" : ""),
-      knob: { key: "click_amount", min: 0, max: 1, def: 0.5, fmt: (v) => Math.round(v * 100) + "%" },
+      knob: { key: "click_amount", min: 0, max: 1, def: 0.5, fmt: pct },
       extras: [
         { type: "toggle", key: "click_listen", label: "Listen", text: "REMOVED ONLY" },
         { type: "range", key: "click_max_ms", label: "Max width", min: 0.1, max: 4, step: 0.1, fmt: (v) => num(v) + " ms" },
       ] },
+    { id: "fb", title: "Feedback", on: "howl_on", sub: () => { const n = howlsOn(); return n === 1 ? "1 howl in the mix" : n + " howls in the mix"; },
+      knob: { key: "howl_amount", min: 0, max: 1, def: 1, fmt: pct },
+      extras: [
+        { type: "toggle", key: "howl_listen", label: "Listen", text: "REMOVED ONLY" },
+        { type: "range", key: "howl_sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.05, fmt: pct },
+      ] },
+    { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "cuts below",
+      knob: { key: "rumble_hz", min: 10, max: 60, def: 20, step: 1, fmt: (v) => Math.round(v) + " Hz" }, extras: [] },
     { id: "bal", title: "Balance", on: "balance_on", sub: () => "level and phase per period",
-      knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: (v) => Math.round(v * 100) + "%" },
+      knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: pct },
       extras: [
         { type: "toggle", key: "phase_on", label: "Phase" },
         { type: "range", key: "smooth_s", label: "Smoothing", min: 15, max: 120, step: 5, fmt: (v) => v + " s" },
         { type: "range", key: "max_db", label: "Max", min: 3, max: 24, step: 1, fmt: (v) => v + " dB" },
       ] },
     { id: "lev", title: "Level", on: "level_on", sub: () => "evens out between tracks",
-      knob: { key: "level_amount", min: 0, max: 1, def: 0.5, fmt: (v) => Math.round(v * 100) + "%" },
+      knob: { key: "level_amount", min: 0, max: 1, def: 0.5, fmt: pct },
       extras: [
         { type: "range", key: "level_window_s", label: "Window", min: 10, max: 120, step: 5, fmt: (v) => v + " s" },
         { type: "range", key: "level_max_db", label: "Max", min: 1, max: 12, step: 0.5, fmt: (v) => "±" + num(v) + " dB" },
@@ -42,22 +53,14 @@
     { id: "lou", title: "Loudness", on: "loud_on", sub: () => (V ? "gain " + sign(V.static_gain_db) + " dB" : ""),
       knob: { key: "target_lufs", min: -20, max: -9, def: -14, step: 0.5, fmt: (v) => num(v) + " LUFS" },
       extras: [{ type: "range", key: "ceiling_db", label: "Ceiling", min: -3, max: -0.1, step: 0.1, fmt: (v) => num(v) + " dBTP" }] },
-    { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "cuts below",
-      knob: { key: "rumble_hz", min: 10, max: 60, def: 20, step: 1, fmt: (v) => Math.round(v) + " Hz" }, extras: [] },
-    { id: "hum", title: "Hum", soon: "Coming: removed only when hum is detected" },
   ];
 
   // ---------- modules ----------
   const grid = $("grid");
   MODS.forEach((m) => {
     const d = document.createElement("div");
-    d.className = "mod" + (m.soon ? " soon" : "");
+    d.className = "mod";
     m.el = d;
-    if (m.soon) {
-      d.innerHTML = `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span></div><div class="sub">${m.soon}</div>`;
-      grid.appendChild(d);
-      return;
-    }
     d.innerHTML =
       `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span><button class="sw" aria-label="${m.title} on/off"></button></div>` +
       `<canvas class="viz"></canvas>` +
@@ -96,10 +99,20 @@
     });
   });
 
+  // Fade the edge of the tray where there are more modules beyond it.
+  function trayEdges() {
+    const max = grid.scrollWidth - grid.clientWidth;
+    grid.classList.toggle("more-left", grid.scrollLeft > 2);
+    grid.classList.toggle("more-right", grid.scrollLeft < max - 2);
+  }
+  grid.addEventListener("scroll", trayEdges);
+  window.addEventListener("resize", trayEdges);
+  // Folding and unfolding a module animates its width, so look again when that is done.
+  grid.addEventListener("transitionend", trayEdges);
+
   function renderMods() {
     if (!P) return;
     MODS.forEach((m) => {
-      if (m.soon) return;
       m.el.classList.toggle("off", !P[m.on]);
       const kn = m.knob, f = (P[kn.key] - kn.min) / (kn.max - kn.min), ang = -135 + f * 270, r = 29;
       const pt = (a) => [32 + r * Math.sin((a * Math.PI) / 180), 32 - r * Math.cos((a * Math.PI) / 180)];
@@ -114,6 +127,7 @@
       });
     });
     $("match").checked = P.match_ab;
+    trayEdges();
   }
 
   // ---------- settings to the engine ----------
@@ -198,6 +212,12 @@
       bars(V.bass_after, acc);
       g.globalAlpha = 1;
     }
+    // Howls along the top. Click one to switch its cut off or on.
+    (V.howls || []).forEach((x) => {
+      const x0 = (x.start / info.seconds) * w, x1 = (x.end / info.seconds) * w;
+      g.fillStyle = x.off ? line : acc;
+      g.beginPath(); g.roundRect(x0, 1, Math.max(4, x1 - x0), 6, 3); g.fill();
+    });
     return c;
   }
   function drawTL() {
@@ -215,7 +235,25 @@
   const tl = $("tl");
   let scrub = false;
   const seekAt = (e) => { if (!info) return; const r = tl.getBoundingClientRect(); const s = clamp((e.clientX - r.left) / r.width, 0, 1) * info.seconds; st.pos_s = s; invoke("seek", { seconds: s }); };
-  tl.onpointerdown = (e) => { scrub = true; tl.setPointerCapture(e.pointerId); seekAt(e); };
+  // A howl mark under the pointer, within a few pixels.
+  const howlAt = (e) => {
+    if (!info || !V || !V.howls || !P) return null;
+    const r = tl.getBoundingClientRect(), y = e.clientY - r.top;
+    if (y > 12) return null;
+    const t = ((e.clientX - r.left) / r.width) * info.seconds, pad = (5 / r.width) * info.seconds;
+    return V.howls.find((x) => t >= x.start - pad && t <= x.end + pad) || null;
+  };
+  tl.onpointerdown = (e) => {
+    const x = howlAt(e);
+    if (x) {
+      const off = new Set(P.howl_off || []);
+      off.has(x.id) ? off.delete(x.id) : off.add(x.id);
+      set("howl_off", [...off]);
+      return;
+    }
+    scrub = true; tl.setPointerCapture(e.pointerId); seekAt(e);
+  };
+  tl.addEventListener("pointermove", (e) => { if (!scrub) tl.style.cursor = howlAt(e) ? "pointer" : "crosshair"; });
   tl.onpointermove = (e) => { if (scrub) seekAt(e); };
   tl.onpointerup = tl.onpointercancel = () => { scrub = false; };
 
@@ -225,7 +263,6 @@
     const ink = css("--ink"), dim = css("--dim"), line = css("--line"), acc = css("--acc"), mono = "10px " + css("--mono");
     const bi = clamp(Math.floor(st.pos_s / 5), 0, V.bass_before.length - 1);
     MODS.forEach((m) => {
-      if (m.soon) return;
       const [g, w, h] = fit(m.viz);
       g.clearRect(0, 0, w, h);
       g.font = mono;
@@ -254,6 +291,24 @@
           const x = Math.round(x0 + sw - ((t - T[i]) / 10) * sw) + 0.5;
           g.beginPath(); g.moveTo(x, C[i] ? mid + 1 : mid - 9); g.lineTo(x, C[i] ? mid + 10 : mid); g.stroke();
         }
+      } else if (m.id === "fb") {
+        // A strip from 100 Hz to 1 kHz with a mark at the pitch of each howl found. The one sounding now lights up
+        // and is named; switched-off howls stay faint.
+        const fx = (f) => 4 + (Math.log(f / 100) / Math.log(10)) * (w - 8), base = h - 14;
+        g.strokeStyle = line; g.lineWidth = 1; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(w, base + 0.5); g.stroke();
+        g.fillStyle = dim; [100, 200, 500, 1000].forEach((f) => g.fillText(f < 1000 ? String(f) : "1k", clamp(fx(f) - 8, 0, w - 16), h - 1));
+        const hs = V.howls || [], now = hs.find((x) => !x.off && st.pos_s >= x.start - 0.3 && st.pos_s <= x.end + 0.3);
+        hs.forEach((x) => {
+          const xx = Math.round(fx(clamp(x.hz, 100, 1000))) + 0.5;
+          g.strokeStyle = x.off ? line : dim; g.lineWidth = 2;
+          g.beginPath(); g.moveTo(xx, base - 10); g.lineTo(xx, base); g.stroke();
+        });
+        if (now) {
+          const xx = Math.round(fx(clamp(now.hz, 100, 1000))) + 0.5;
+          g.save(); g.shadowColor = acc; g.shadowBlur = 10; g.strokeStyle = acc; g.lineWidth = 3;
+          g.beginPath(); g.moveTo(xx, 6); g.lineTo(xx, base); g.stroke(); g.restore();
+          g.fillStyle = ink; g.fillText(Math.round(now.hz) + " HZ · " + (now.ch ? "R" : "L"), clamp(xx + 6, 0, w - 70), 12);
+        }
       } else if (m.id === "bal") {
         const before = V.bass_before[bi], after = V.bass_after[bi], H0 = h - 8, bw = 26, xl = 6, xr = xl + bw + 10;
         const hh = (d) => H0 * Math.pow(10, -Math.max(0, d) / 20);
@@ -265,7 +320,7 @@
         g.fillStyle = css("--panel"); g.fillText("L", xl + 10, h - 8); g.fillText("R", xr + 10, h - 8);
         g.fillStyle = dim;
         g.fillText("BASS L−R HERE", xr + bw + 14, 14);
-        g.fillStyle = ink; g.font = "13px " + css("--mono");
+        g.fillStyle = ink; g.font = "12px " + css("--mono");
         g.fillText(sign(before) + " → " + sign(after) + " dB", xr + bw + 14, 34);
       } else if (m.id === "lev") {
         const span = 60, mx = P.level_max_db, mid = h / 2;

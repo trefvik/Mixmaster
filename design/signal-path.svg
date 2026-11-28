@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 330" width="1200" height="330" role="img" aria-labelledby="title desc">
+  <title id="title">Mixmaster signal path</title>
+  <desc id="desc">One serial chain: recording, clicks, feedback, rumble and balance, level and loudness, limiter, playback and export. The analysis reads the recording once and sets clicks, feedback, rumble and balance, and level and loudness.</desc>
+  <defs>
+    <filter id="glow" x="-200%" y="-200%" width="500%" height="500%">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#1c1c1c"/>
+    </marker>
+    <marker id="arrow-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#8b867d"/>
+    </marker>
+    <style>
+      .bg { fill: #dedad2; }
+      .card { fill: #f2efe9; stroke: #cfcabf; stroke-width: 1; }
+      .shadow { fill: #cfcabf; }
+      .ttl { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; font-weight: 600; letter-spacing: .16em; fill: #1c1c1c; }
+      .sub { font-family: -apple-system, "Helvetica Neue", Inter, Roboto, sans-serif; font-size: 12px; fill: #8b867d; }
+      .lab { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 10px; letter-spacing: .12em; fill: #8b867d; }
+      .flow { stroke: #1c1c1c; stroke-width: 2; fill: none; }
+      .set { stroke: #8b867d; stroke-width: 1.2; stroke-dasharray: 3 4; fill: none; }
+      .led { fill: #ff5a1f; }
+      .vinyl { fill: #1c1c1c; }
+      .groove { fill: none; stroke: #3a3a3a; stroke-width: .7; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1200" height="330" rx="18"/>
+
+  <!-- Source: the recording -->
+  <g transform="translate(24 46)">
+    <rect class="shadow" x="0" y="2" width="128" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="128" height="112" rx="12"/>
+    <circle class="vinyl" cx="34" cy="36" r="20"/>
+    <circle class="groove" cx="34" cy="36" r="15"/>
+    <circle class="groove" cx="34" cy="36" r="11"/>
+    <circle class="led" cx="34" cy="36" r="5.5"/>
+    <text class="ttl" x="14" y="80">RECORDING</text>
+    <text class="sub" x="14" y="98">never changed</text>
+  </g>
+
+  <!-- The chain -->
+  <g transform="translate(182 46)">
+    <rect class="shadow" x="0" y="2" width="150" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="150" height="112" rx="12"/>
+    <circle class="led" cx="20" cy="24" r="4" filter="url(#glow)"/><circle class="led" cx="20" cy="24" r="4"/>
+    <text class="ttl" x="32" y="28">CLICKS</text>
+    <text class="sub" x="14" y="58">filled in from the</text>
+    <text class="sub" x="14" y="74">audio around each</text>
+    <text class="sub" x="14" y="90">click</text>
+  </g>
+
+  <g transform="translate(362 46)">
+    <rect class="shadow" x="0" y="2" width="150" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="150" height="112" rx="12"/>
+    <circle class="led" cx="20" cy="24" r="4" filter="url(#glow)"/><circle class="led" cx="20" cy="24" r="4"/>
+    <text class="ttl" x="32" y="28">FEEDBACK</text>
+    <text class="sub" x="14" y="58">narrow cuts that</text>
+    <text class="sub" x="14" y="74">follow each howl,</text>
+    <text class="sub" x="14" y="90">80 ms ahead</text>
+  </g>
+
+  <g transform="translate(542 46)">
+    <rect class="shadow" x="0" y="2" width="176" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="176" height="112" rx="12"/>
+    <circle class="led" cx="20" cy="24" r="4" filter="url(#glow)"/><circle class="led" cx="20" cy="24" r="4"/>
+    <text class="ttl" x="32" y="28">RUMBLE +</text>
+    <text class="ttl" x="32" y="44">BALANCE</text>
+    <text class="sub" x="14" y="74">one FFT pass: high-pass,</text>
+    <text class="sub" x="14" y="90">level and phase per</text>
+    <text class="sub" x="14" y="106" dy="-2">channel</text>
+  </g>
+
+  <g transform="translate(748 46)">
+    <rect class="shadow" x="0" y="2" width="160" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="160" height="112" rx="12"/>
+    <circle class="led" cx="20" cy="24" r="4" filter="url(#glow)"/><circle class="led" cx="20" cy="24" r="4"/>
+    <text class="ttl" x="32" y="28">LEVEL +</text>
+    <text class="ttl" x="32" y="44">LOUDNESS</text>
+    <text class="sub" x="14" y="74">gain over time, and</text>
+    <text class="sub" x="14" y="90">up to the target</text>
+  </g>
+
+  <g transform="translate(938 46)">
+    <rect class="shadow" x="0" y="2" width="118" height="112" rx="12"/>
+    <rect class="card" x="0" y="0" width="118" height="112" rx="12"/>
+    <circle class="led" cx="20" cy="24" r="4" filter="url(#glow)"/><circle class="led" cx="20" cy="24" r="4"/>
+    <text class="ttl" x="32" y="28">LIMITER</text>
+    <text class="sub" x="14" y="58">keeps peaks</text>
+    <text class="sub" x="14" y="74">under the</text>
+    <text class="sub" x="14" y="90">ceiling</text>
+  </g>
+
+  <!-- Out -->
+  <g transform="translate(1086 46)">
+    <rect class="shadow" x="0" y="2" width="92" height="112" rx="12"/>
+    <rect x="0" y="0" width="92" height="112" rx="12" fill="#1c1c1c"/>
+    <path d="M30 30 L30 50 L48 40 z" fill="#f2efe9"/>
+    <text class="ttl" x="14" y="80" style="fill:#f2efe9">PLAY</text>
+    <text class="ttl" x="14" y="98" style="fill:#f2efe9">EXPORT</text>
+  </g>
+
+  <!-- Audio flow -->
+  <g class="flow" marker-end="url(#arrow)">
+    <line x1="152" y1="102" x2="178" y2="102"/>
+    <line x1="332" y1="102" x2="358" y2="102"/>
+    <line x1="512" y1="102" x2="538" y2="102"/>
+    <line x1="718" y1="102" x2="744" y2="102"/>
+    <line x1="908" y1="102" x2="934" y2="102"/>
+    <line x1="1056" y1="102" x2="1082" y2="102"/>
+  </g>
+
+  <!-- The analysis: read once, sets the steps -->
+  <g transform="translate(182 222)">
+    <rect class="shadow" x="0" y="2" width="726" height="66" rx="12"/>
+    <rect class="card" x="0" y="0" width="726" height="66" rx="12"/>
+    <text class="ttl" x="18" y="28">ANALYSIS</text>
+    <text class="sub" x="18" y="48">reads the recording once: clicks, howls, differences between the channels, loudness</text>
+  </g>
+  <path class="set" d="M88 160 L88 255 L178 255" marker-end="url(#arrow-dim)"/>
+  <g class="set" marker-end="url(#arrow-dim)">
+    <line x1="257" y1="220" x2="257" y2="164"/>
+    <line x1="437" y1="220" x2="437" y2="164"/>
+    <line x1="630" y1="220" x2="630" y2="164"/>
+    <line x1="828" y1="220" x2="828" y2="164"/>
+  </g>
+</svg>

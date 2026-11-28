@@ -13,7 +13,7 @@
         "title": "Mixmaster",
         "width": 1240,
         "height": 660,
-        "minWidth": 1180,
+        "minWidth": 980,
         "minHeight": 580,
         "dragDropEnabled": true,
         "maxHeight": 740

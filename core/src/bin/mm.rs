@@ -2,6 +2,7 @@
 //!   mm analyse <audio file>
 //!   mm clicks <audio file> [events.json]
 //!   mm repairtest <audio file>
+//!   mm howls <audio file>
 //!   mm render <audio file> <out.wav|aiff|flac|mp3|m4a> ['{"level_on":true}'] [16|24|192|256|320]
 //! The format follows the file extension. The last argument is bit depth for WAV, AIFF and FLAC, and kbps for MP3 and AAC.
 
@@ -9,7 +10,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use mixmaster_core::{analysis, clicks, export, params, pcm};
+use mixmaster_core::{analysis, clicks, export, howl, params, pcm};
 
 fn pct(v: &[f32], q: f32) -> f32 {
     let mut s: Vec<f32> = v.to_vec();
@@ -34,6 +35,9 @@ fn run(args: &[String], cache: &Path) -> Result<()> {
     let (sr, _) = pcm::decode_to_cache(Path::new(&args[2]), cache, &|_| {})?;
     let pcm = pcm::Pcm::open(cache, sr)?;
     let t_dec = t.elapsed().as_secs_f32();
+    if args[1] == "howls" {
+        return howl_list(&pcm, t_dec);
+    }
     if args[1] == "repairtest" {
         return repair_test(&pcm);
     }
@@ -204,6 +208,45 @@ fn repair_test(pcm: &pcm::Pcm) -> Result<()> {
             "{:>6}  {:>7}  {:>18.1}  {:>6.1} | {:>11}  {:>9.1}  {:>6.1}  {:>13.0}",
             ms, m, pct(&res[0], 0.5), pct(&res[0], 0.1), clicks::repair_order(m), pct(&res[1], 0.5), pct(&res[1], 0.1),
             micros / spots.len() as f64
+        );
+    }
+    Ok(())
+}
+
+/// What the howl detector finds, strongest first.
+fn howl_list(pcm: &pcm::Pcm, t_dec: f32) -> Result<()> {
+    let t = Instant::now();
+    let h = howl::detect(pcm.samples(), pcm.sr, &|_| {});
+    println!("duration {:.1} min, decoding {:.1} s, detection {:.1} s, {} candidates", pcm.seconds() / 60.0, t_dec, t.elapsed().as_secs_f32(), h.list.len());
+    let fps = (1.0 / h.hop_s).round() as usize;
+    let mm = |f: u32| {
+        let s = f as f32 * h.hop_s;
+        format!("{}:{:04.1}", (s / 60.0) as u32, s % 60.0)
+    };
+    let min_asym: f32 = std::env::var("MIN_ASYM").ok().and_then(|v| v.parse().ok()).unwrap_or(f32::MIN);
+    let mut v: Vec<&howl::Howl> = h.list.iter().filter(|x| x.fundamental.asymmetry() >= min_asym).collect();
+    println!("{} with asymmetry of at least {} dB", v.len(), min_asym);
+    v.sort_by(|a, b| a.fundamental.start.cmp(&b.fundamental.start));
+    if let Some(path) = std::env::var_os("HOWL_JSON") {
+        // [start s, end s, channel, Hz, max prominence, asymmetry, rise dB/s, overtones] per candidate.
+        let rows: Vec<[f32; 8]> = h
+            .list
+            .iter()
+            .map(|x| {
+                let t = &x.fundamental;
+                [t.start as f32 * h.hop_s, t.end() as f32 * h.hop_s, t.ch as f32, t.mean_freq(), t.max_prom(), t.asymmetry(), t.rise(fps), x.overtones.len() as f32]
+            })
+            .collect();
+        std::fs::write(path, serde_json::to_string(&rows)?)?;
+    }
+    println!("  start      end      ch   Hz      s    max prom  asym dB  rise dB/s  overtones");
+    for x in v.iter().take(80) {
+        let t = &x.fundamental;
+        let ov: Vec<String> = x.overtones.iter().map(|(k, o)| format!("{}x {:.0}dB", k, o.max_prom())).collect();
+        println!(
+            "  {:>8} {:>8}  {}  {:6.1}  {:5.1}  {:8.1}  {:7.1}  {:9.1}  {}",
+            mm(t.start), mm(t.end()), if t.ch == 0 { "L" } else { "R" }, t.mean_freq(), t.len() as f32 * h.hop_s,
+            t.max_prom(), t.asymmetry(), t.rise(fps), ov.join(" ")
         );
     }
     Ok(())
