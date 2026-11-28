@@ -19,6 +19,16 @@ The icon is a stand mixer. The two beaters are two records being blended.
 
 Nothing happens to the audio automatically. The analysis puts the knobs in a starting position, and everything can be switched off, adjusted and compared. The settings are saved next to the audio file as `<filename>.mixmaster.json`. The original is never touched.
 
+## Signal path
+
+One serial chain, the same in playback and export. The analysis reads the recording once, and every step takes its settings from it.
+
+![The signal path](design/signal-path.svg)
+
+The order is fixed. Clicks and feedback are found in the original recording, so they are repaired first, while the audio still matches what was measured, and before the limiter, which they would otherwise drive. The limiter is last, since it is the only step that reacts to level. Rumble, Balance, Level and Loudness are plain gains per frequency and over time, so their order makes no difference.
+
+A plays the original through the same limiter, lifted to the same loudness when MATCH LOUDNESS is on. LISTEN in Clicks and Feedback plays what the step takes away instead of the result.
+
 ## Usage
 
 - Drop a file in the window or press OPEN. WAV, FLAC, MP3, M4A and AIFF.
@@ -36,15 +46,6 @@ A built app is available under Releases on GitHub, as a DMG that runs on Macs wi
 
 That is only needed for the first install. From 0.4.0 the app updates itself from the menu, and an update needs no new approval. Versions before 0.4.0 have to be replaced by hand once.
 
-## Signal path
-
-One serial chain, the same in playback and export. The analysis reads the recording once, and every step takes its settings from it.
-
-![The signal path](design/signal-path.svg)
-
-The order is fixed. Clicks and feedback are found in the original recording, so they are repaired first, while the audio still matches what was measured, and before the limiter, which they would otherwise drive. The limiter is last, since it is the only step that reacts to level. Rumble, Balance, Level and Loudness are plain gains per frequency and over time, so their order makes no difference.
-
-A plays the original through the same limiter, lifted to the same loudness when MATCH LOUDNESS is on. LISTEN in Clicks and Feedback plays what the step takes away instead of the result.
 
 ## Build and run
 
