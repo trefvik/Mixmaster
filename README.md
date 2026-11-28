@@ -26,10 +26,13 @@ Nothing happens to the audio automatically. The analysis puts the knobs in a sta
 - Space plays and pauses. A and B switch between original and processed, Tab toggles.
 - The arrow keys jump 10 seconds, or one minute with Shift. Click the timeline to jump.
 - The button next to EXPORT picks format and quality. The choice is remembered for next time.
+- Mixmaster → Check for Updates… fetches a newer version, installs it and restarts the app.
 
 ## Install
 
 A built app is available under Releases on GitHub, for Macs with Apple silicon. The app is not signed by Apple. The first time, it has to be approved under System Settings → Privacy & Security, or with `xattr -dr com.apple.quarantine Mixmaster.app`.
+
+That is only needed for the first install. From 0.4.0 the app updates itself from the menu, and an update needs no new approval. Versions before 0.4.0 have to be replaced by hand once.
 
 ## Build and run
 
@@ -50,6 +53,8 @@ cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.wa
 cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.mp3 '{}' 320
 ```
 
+A release is built with `scripts/release.sh "What is new"`. It needs the update signing key, which is not in the repo, and leaves the files for the GitHub release in `target/release-files/`.
+
 `mm render` picks the format from the file extension: wav, aiff, flac, mp3 or m4a. The last argument is bit depth for WAV, AIFF and FLAC, and kbps for MP3 and AAC.
 
 ## Structure
@@ -61,6 +66,11 @@ cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.mp
   - `chain.rs`: the audio chain. The same code in playback and export.
   - `export.rs`: the export. WAV and MP3 are written directly, MP3 with a built-in LAME. AIFF, FLAC and AAC go via a temporary WAV and `afconvert`, which ships with macOS. 16 bit gets dither.
   - `limiter.rs`, `loudness.rs`, `pcm.rs`.
-- `src-tauri/`: the app shell. `engine.rs` plays back in real time, `lib.rs` holds the commands the UI calls.
+- `src-tauri/`: the app shell. `engine.rs` plays back in real time, `lib.rs` holds the commands the UI calls, `update.rs` is the update from the app menu.
 - `ui/`: the UI in plain HTML, CSS and JavaScript. The modules have a fixed height, and the timeline takes the rest. The window's maximum and minimum height are set in `src-tauri/tauri.conf.json` and must follow if the modules change height.
+- `scripts/release.sh`: builds a release with a signed update. `scripts/notices.py` writes the third-party notices.
 - `design/`: the icon and the script that draws it.
+
+## Third-party licences
+
+The app is built with open source packages, among them LAME for MP3. Their licences are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which is also inside the app. Regenerate the file with `python3 scripts/notices.py` when dependencies change.

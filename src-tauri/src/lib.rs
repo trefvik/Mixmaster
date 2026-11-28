@@ -1,9 +1,10 @@
 //! The Tauri shell: the commands the UI calls, and the session holding file, analysis and audio engine.
 
 pub mod engine;
+mod update;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mixmaster_core::analysis::{self, Analysis};
@@ -26,6 +27,12 @@ struct Session {
 struct AppState {
     session: Arc<Mutex<Option<Session>>>,
     busy: Arc<Mutex<bool>>,
+    exporting: Arc<AtomicBool>,
+}
+
+/// True while an export is being written. An update must not restart the app in the middle of one.
+fn exporting(app: &AppHandle) -> bool {
+    app.state::<AppState>().exporting.load(Ordering::Relaxed)
 }
 
 #[derive(Serialize, Clone)]
@@ -209,17 +216,23 @@ fn status(state: State<'_, AppState>) -> Status {
 
 #[tauri::command]
 fn export_file(app: AppHandle, state: State<'_, AppState>, path: String, output: export::Output) -> Result<(), String> {
+    if update::running() {
+        return Err("Mixmaster is being updated".into());
+    }
     let (pcm, analysis, params) = {
         let g = state.session.lock().unwrap();
         let s = g.as_ref().ok_or("no file is open")?;
         s.engine.shared.playing.store(false, Ordering::Relaxed);
         (s.pcm.clone(), s.analysis.clone(), s.params.clone())
     };
+    let exporting = state.exporting.clone();
+    exporting.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         let a = app.clone();
         let r = export::render(&pcm, &analysis, &params, Path::new(&path), &output, &move |f| {
             let _ = a.emit("progress", Progress { stage: "Exporting", frac: f });
         });
+        exporting.store(false, Ordering::Relaxed);
         match r {
             Ok(rep) => {
                 let _ = app.emit("exported", rep);
@@ -244,7 +257,22 @@ fn initial_file() -> Option<String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
+        .menu(update::menu)
+        .on_menu_event(|app, event| {
+            if event.id() == update::MENU_ID {
+                update::check(app.clone(), true);
+            }
+        })
+        .setup(|_app| {
+            // Development builds can run the whole update without the question, to test it unattended.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("MIXMASTER_UPDATE_NOW").is_some() {
+                update::check(_app.handle().clone(), false);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![initial_file, open_file, set_params, set_listen, transport, seek, status, export_file])
         .build(tauri::generate_context!())
         .expect("could not start Mixmaster")

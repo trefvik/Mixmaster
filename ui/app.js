@@ -402,6 +402,7 @@
     toast(info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
   });
   listen("failed", (e) => fail(String(e.payload)));
+  listen("notice", (e) => toast(e.payload.text, e.payload.sticky));
   listen("exported", (e) => {
     const r = e.payload;
     exporting = false; app.classList.remove("busy");
