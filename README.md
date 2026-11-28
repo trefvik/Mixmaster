@@ -32,7 +32,7 @@ Nothing happens to the audio automatically. The analysis puts the knobs in a sta
 
 ## Install
 
-A built app is available under Releases on GitHub, for Macs with Apple silicon. The app is not signed by Apple. The first time, it has to be approved under System Settings → Privacy & Security, or with `xattr -dr com.apple.quarantine Mixmaster.app`.
+A built app is available under Releases on GitHub, as a DMG that runs on Macs with Apple silicon and on Intel Macs. Open it and drag Mixmaster to Applications. The app is not signed by Apple. The first time, it has to be approved under System Settings → Privacy & Security, or with `xattr -dr com.apple.quarantine /Applications/Mixmaster.app`.
 
 That is only needed for the first install. From 0.4.0 the app updates itself from the menu, and an update needs no new approval. Versions before 0.4.0 have to be replaced by hand once.
 
@@ -68,7 +68,7 @@ cargo run --release -p mixmaster-core --bin mm -- repairtest recording.wav  # ho
 MIN_ASYM=11 cargo run --release -p mixmaster-core --bin mm -- howls recording.wav  # feedback howls found
 ```
 
-A release is built with `scripts/release.sh "What is new"`. It needs the update signing key, which is not in the repo, and leaves the files for the GitHub release in `target/release-files/`.
+A release is built with `scripts/release.sh "What is new"`. It builds one universal app for Apple silicon and Intel, which needs `rustup target add x86_64-apple-darwin` once. It needs the update signing key, which is not in the repo, and leaves the files for the GitHub release in `target/release-files/`: the DMG, the signed update and `latest.json`.
 
 `mm render` picks the format from the file extension: wav, aiff, flac, mp3 or m4a. The last argument is bit depth for WAV, AIFF and FLAC, and kbps for MP3 and AAC.
 
@@ -85,8 +85,8 @@ A release is built with `scripts/release.sh "What is new"`. It needs the update 
   - `limiter.rs`, `loudness.rs`, `pcm.rs`.
 - `src-tauri/`: the app shell. `engine.rs` plays back in real time, `lib.rs` holds the commands the UI calls, `update.rs` is the update from the app menu.
 - `ui/`: the UI in plain HTML, CSS and JavaScript. The modules have a fixed height, and the timeline takes the rest. The window's maximum and minimum height are set in `src-tauri/tauri.conf.json` and must follow if the modules change height.
-- `scripts/release.sh`: builds a release with a signed update. `scripts/notices.py` writes the third-party notices.
-- `design/`: the icon and the script that draws it.
+- `scripts/release.sh`: builds the universal release, with the DMG and a signed update. `scripts/notices.py` writes the third-party notices.
+- `design/`: the icon, the background of the DMG window, and the scripts that draw them. The background is written to `src-tauri/dmg/`.
 
 ## Third-party licences
 

@@ -36,7 +36,13 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "dmg": {
+        "background": "dmg/background.tiff",
+        "windowSize": { "width": 600, "height": 340 },
+        "appPosition": { "x": 160, "y": 148 },
+        "applicationFolderPosition": { "x": 440, "y": 148 }
+      }
     },
     "resources": {
       "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
