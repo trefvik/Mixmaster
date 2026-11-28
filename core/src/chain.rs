@@ -1,4 +1,4 @@
-//! The audio chain: time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
+//! The audio chain: click repair, time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
 //! level evening, static gain and limiter. The same code is used for playback and export.
 
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
 use crate::analysis::BLOCK_S;
+use crate::clicks;
 use crate::limiter::Limiter;
 use crate::params::Derived;
 
@@ -209,5 +210,24 @@ impl Chain {
         self.peak = peak;
         self.limiter_gain = lg;
         self.pos += HOP as i64;
+    }
+}
+
+/// Reads one hop of input from the original file at frame `start`, zero-padded past the end, with the clicks
+/// in `d` repaired. In listen mode it holds what the repair took away instead.
+pub fn read_input(samples: &[f32], start: usize, d: &Derived, buf: &mut [f32]) {
+    let frames = samples.len() / 2;
+    let start = start.min(frames);
+    let avail = (frames - start).min(buf.len() / 2);
+    buf[..avail * 2].copy_from_slice(&samples[start * 2..(start + avail) * 2]);
+    buf[avail * 2..].iter_mut().for_each(|v| *v = 0.0);
+    if d.clicks.is_empty() {
+        return;
+    }
+    clicks::apply(samples, &d.clicks, start, &mut buf[..avail * 2]);
+    if d.click_listen {
+        for i in 0..avail * 2 {
+            buf[i] = samples[start * 2 + i] - buf[i];
+        }
     }
 }

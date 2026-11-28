@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, BLOCK_S};
+use crate::clicks::{self, Click};
 use crate::curves::{self, CurveParams};
 use crate::loudness;
 
@@ -18,6 +19,14 @@ pub struct Params {
     pub max_db: f32,
     pub rumble_on: bool,
     pub rumble_hz: f32,
+    pub click_on: bool,
+    /// 0–1: how sure the detector must be, by the strength of each click relative to the audio around it.
+    /// 0 takes only the plainest clicks, 1 takes everything the analysis kept.
+    pub click_amount: f32,
+    /// Wider events are left alone. Repair of wide gaps is rough, and wide events are more often music.
+    pub click_max_ms: f32,
+    /// Play only what the click repair takes away.
+    pub click_listen: bool,
     pub level_on: bool,
     /// 0–1: how much of the difference between tracks is evened out.
     pub level_amount: f32,
@@ -40,6 +49,10 @@ impl Default for Params {
             max_db: 15.0,
             rumble_on: true,
             rumble_hz: 20.0,
+            click_on: true,
+            click_amount: 0.5,
+            click_max_ms: 1.0,
+            click_listen: false,
             level_on: false,
             level_amount: 0.5,
             level_window_s: 40.0,
@@ -62,6 +75,10 @@ pub struct Derived {
     pub ph: Vec<f32>,
     /// 0 means off.
     pub rumble_hz: f32,
+    /// The clicks to repair, sorted by frame. Empty when the module is off.
+    pub clicks: Vec<Click>,
+    /// Feed the chain with what the repair removes instead of the repaired audio.
+    pub click_listen: bool,
     /// Level evening plus static gain, in dB per 100 ms.
     pub gain_db: Vec<f32>,
     pub limiter_on: bool,
@@ -83,6 +100,13 @@ pub struct View {
     pub bass_after: Vec<f32>,
     pub mid_before: Vec<f32>,
     pub mid_after: Vec<f32>,
+    /// Repaired clicks per 5 s block, and in total.
+    pub clicks: Vec<u32>,
+    pub click_count: usize,
+    /// When each repaired click happens, in seconds, and in which channel (0 left, 1 right). For the record
+    /// display, which marks each click where the stylus was.
+    pub click_times: Vec<f32>,
+    pub click_ch: Vec<u8>,
 }
 
 fn lufs(p: f64) -> f32 {
@@ -114,6 +138,11 @@ fn sliding_mean(v: &[f64], w: usize) -> Vec<f64> {
         .collect()
 }
 
+/// The lowest detector score repaired at a given amount: 128 at 0, down to the analysis floor at 1.
+pub fn click_threshold(amount: f32) -> f32 {
+    128.0 * (clicks::MIN_SCORE / 128.0).powf(amount.clamp(0.0, 1.0))
+}
+
 pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     let (blocks, bands) = (a.blocks, a.bands());
     let cp = CurveParams { smooth_s: p.smooth_s, max_db: p.max_db, ..Default::default() };
@@ -121,6 +150,20 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
     let amount = if p.balance_on { p.balance_amount.clamp(0.0, 1.0) } else { 0.0 };
     let rumble_hz = if p.rumble_on { p.rumble_hz } else { 0.0 };
     let sr = a.sr as f64;
+    let click_list: Vec<Click> = if p.click_on {
+        let th = click_threshold(p.click_amount);
+        let max_len = (p.click_max_ms.max(0.0) / 1000.0 * a.sr as f32).round() as u16;
+        a.clicks.iter().filter(|c| c.strength() >= th && c.len <= max_len.max(1)).copied().collect()
+    } else {
+        Vec::new()
+    };
+    let mut click_blocks = vec![0u32; blocks];
+    let blk = (BLOCK_S * sr) as u64;
+    for c in &click_list {
+        if let Some(v) = click_blocks.get_mut((c.frame / blk.max(1)) as usize) {
+            *v += 1;
+        }
+    }
 
     // Expected change in K-weighted power per block after balance and rumble filter.
     let kw: Vec<f64> = a.centers.iter().map(|&f| loudness::k_power(f as f64, sr)).collect();
@@ -209,6 +252,10 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         mid_after: mid_before.iter().map(|v| v * (1.0 - amount)).collect(),
         bass_before,
         mid_before,
+        click_count: click_list.len(),
+        clicks: click_blocks,
+        click_times: click_list.iter().map(|c| (c.frame as f64 / sr) as f32).collect(),
+        click_ch: click_list.iter().map(|c| c.ch).collect(),
     };
 
     if bypass {
@@ -220,6 +267,8 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
             g: Vec::new(),
             ph: Vec::new(),
             rumble_hz: 0.0,
+            clicks: Vec::new(),
+            click_listen: false,
             gain_db: vec![match_gain; n.max(1)],
             limiter_on: p.match_ab && match_gain > 0.0,
             ceiling: 10f32.powf(p.ceiling_db / 20.0),
@@ -235,6 +284,8 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         g,
         ph,
         rumble_hz,
+        click_listen: p.click_listen && !click_list.is_empty(),
+        clicks: click_list,
         gain_db: lev.iter().map(|v| v + static_gain as f32).collect(),
         limiter_on: p.loud_on,
         ceiling: 10f32.powf(p.ceiling_db / 20.0),

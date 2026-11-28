@@ -8,6 +8,7 @@ The icon is a stand mixer. The two beaters are two records being blended.
 
 ## What it does
 
+- **Clicks:** repairs short clicks from vinyl damage by filling them in from the audio around them. Each click is judged against the audio around it, so the sharp start of a hi-hat does not count as damage. LISTEN plays only what is removed.
 - **Balance:** corrects differences in level and phase between the left and right channel, per period and per frequency. Made for skewed balance from stylus and cartridge, and for larger faults in one channel.
 - **Level:** evens out differences in loudness from track to track, by an adjustable amount.
 - **Loudness:** lifts the whole mix to a target in LUFS, with a limiter and a ceiling in dBTP.
@@ -15,7 +16,7 @@ The icon is a stand mixer. The two beaters are two records being blended.
 - **A/B:** switch between original and processed at matched loudness.
 - **Export:** WAV, AIFF or FLAC in 16 or 24 bit, MP3 or AAC at 192, 256 or 320 kbps. Loudness is measured in a first pass, so the target is hit.
 
-Click and hum removal are not built yet.
+Hum removal is not built yet.
 
 Nothing happens to the audio automatically. The analysis puts the knobs in a starting position, and everything can be switched off, adjusted and compared. The settings are saved next to the audio file as `<filename>.mixmaster.json`. The original is never touched.
 
@@ -51,6 +52,8 @@ The core can also be run without the app:
 cargo run --release -p mixmaster-core --bin mm -- analyse recording.wav
 cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.wav '{"level_on":true}'
 cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.mp3 '{}' 320
+cargo run --release -p mixmaster-core --bin mm -- clicks recording.wav      # what the click detector finds
+cargo run --release -p mixmaster-core --bin mm -- repairtest recording.wav  # how well gaps are filled in
 ```
 
 A release is built with `scripts/release.sh "What is new"`. It needs the update signing key, which is not in the repo, and leaves the files for the GitHub release in `target/release-files/`.
@@ -60,7 +63,8 @@ A release is built with `scripts/release.sh "What is new"`. It needs the update 
 ## Structure
 
 - `core/`: analysis and audio chain in Rust, with no UI and no audio device.
-  - `analysis.rs`: one pass over the file. Power and cross-spectrum per channel in third-octave bands for every 5 s, and loudness per 100 ms.
+  - `analysis.rs`: one pass over the file. Power and cross-spectrum per channel in third-octave bands for every 5 s, loudness per 100 ms, and click candidates.
+  - `clicks.rs`: finds clicks with a prediction model in both directions, and fills them in with least-squares AR interpolation.
   - `curves.rs`: from measured difference to correction in level and phase.
   - `params.rs`: the settings, and everything the audio chain needs derived from them. Only reads the analysis, so it runs every time a knob moves.
   - `chain.rs`: the audio chain. The same code in playback and export.

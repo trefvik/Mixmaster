@@ -2,6 +2,7 @@
 
 pub mod analysis;
 pub mod chain;
+pub mod clicks;
 pub mod curves;
 pub mod export;
 pub mod limiter;

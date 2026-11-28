@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use mixmaster_core::chain::{Chain, HOP};
+use mixmaster_core::chain::{read_input, Chain, HOP};
 use mixmaster_core::params::Derived;
 use mixmaster_core::pcm::Pcm;
 
@@ -174,11 +174,8 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
             shared.playing.store(false, Ordering::Relaxed);
             continue;
         }
-        let start = pos.min(pcm.frames);
-        let avail = (pcm.frames - start).min(HOP);
-        inb[..avail * 2].copy_from_slice(&samples[start * 2..(start + avail) * 2]);
-        inb[avail * 2..].iter_mut().for_each(|v| *v = 0.0);
         let d = shared.derived.load();
+        read_input(samples, pos, &d, &mut inb);
         chain.process_hop(&inb, &d, &mut outb);
         pos += HOP;
 

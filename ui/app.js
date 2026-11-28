@@ -12,11 +12,20 @@
     return Math.floor(s / 3600) + ":" + String(Math.floor(s / 60) % 60).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
   };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u2009");
+  // First index in a sorted array whose value is at least v.
+  const lower = (arr, v) => { let a = 0, b = arr.length; while (a < b) { const m = (a + b) >> 1; if (arr[m] < v) a = m + 1; else b = m; } return a; };
 
   let info = null, P = null, V = null, listenB = true, exporting = false, shownError = null;
   let st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
 
   const MODS = [
+    { id: "clk", title: "Clicks", on: "click_on", sub: () => (V ? count(V.click_count) + " clicks in the mix" : ""),
+      knob: { key: "click_amount", min: 0, max: 1, def: 0.5, fmt: (v) => Math.round(v * 100) + "%" },
+      extras: [
+        { type: "toggle", key: "click_listen", label: "Listen", text: "REMOVED ONLY" },
+        { type: "range", key: "click_max_ms", label: "Max width", min: 0.1, max: 4, step: 0.1, fmt: (v) => num(v) + " ms" },
+      ] },
     { id: "bal", title: "Balance", on: "balance_on", sub: () => "level and phase per period",
       knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: (v) => Math.round(v * 100) + "%" },
       extras: [
@@ -35,7 +44,6 @@
       extras: [{ type: "range", key: "ceiling_db", label: "Ceiling", min: -3, max: -0.1, step: 0.1, fmt: (v) => num(v) + " dBTP" }] },
     { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "cuts below",
       knob: { key: "rumble_hz", min: 10, max: 60, def: 20, step: 1, fmt: (v) => Math.round(v) + " Hz" }, extras: [] },
-    { id: "clk", title: "Clicks", soon: "Coming: scratches that repeat every revolution" },
     { id: "hum", title: "Hum", soon: "Coming: removed only when hum is detected" },
   ];
 
@@ -76,7 +84,7 @@
       const row = document.createElement("div");
       row.className = "row";
       if (x.type === "toggle") {
-        row.innerHTML = `<span class="lab">${x.label}</span><button class="pill"></button><span></span>`;
+        row.innerHTML = `<span class="lab">${x.label}</span><button class="pill"></button>`;
         x.btn = row.querySelector("button");
         x.btn.onclick = () => set(x.key, !P[x.key]);
       } else {
@@ -101,7 +109,7 @@
       m.val.textContent = kn.fmt(P[kn.key]);
       m.subEl.textContent = m.sub();
       m.extras.forEach((x) => {
-        if (x.type === "toggle") { x.btn.textContent = P[x.key] ? "ON" : "OFF"; x.btn.classList.toggle("on", P[x.key]); }
+        if (x.type === "toggle") { x.btn.textContent = x.text || (P[x.key] ? "ON" : "OFF"); x.btn.classList.toggle("on", P[x.key]); }
         else { x.inp.value = P[x.key]; x.out.textContent = x.fmt(P[x.key]); }
       });
     });
@@ -221,7 +229,32 @@
       const [g, w, h] = fit(m.viz);
       g.clearRect(0, 0, w, h);
       g.font = mono;
-      if (m.id === "bal") {
+      if (m.id === "clk") {
+        // The record turns at 33⅓ with the stylus at the top. Each repaired click is marked where the stylus was
+        // when it happened, left channel on the outer ring and right on the inner, and fades over 20 s. Damage
+        // that repeats every revolution builds up at one angle. To the right, the last 10 s.
+        const REV = 1.8, R = h / 2 - 1, cx = R + 1, cy = h / 2, t = st.pos_s, rot = (t / REV) * Math.PI * 2;
+        g.fillStyle = ink; g.beginPath(); g.arc(cx, cy, R, 0, 7); g.fill();
+        g.strokeStyle = "#333"; g.lineWidth = 0.6;
+        for (let r = R * 0.4; r < R; r += 3) { g.beginPath(); g.arc(cx, cy, r, 0, 7); g.stroke(); }
+        g.fillStyle = acc; g.beginPath(); g.arc(cx, cy, R * 0.26, 0, 7); g.fill();
+        const T = V.click_times, C = V.click_ch;
+        for (let i = lower(T, t - 60), n = lower(T, t + 0.001); i < n; i++) {
+          const age = t - T[i], ang = (T[i] / REV) * Math.PI * 2 - rot - Math.PI / 2, r = C[i] ? R * 0.58 : R * 0.84, fresh = age < 0.15;
+          g.globalAlpha = fresh ? 1 : Math.max(0.12, 0.6 * Math.exp(-age / 20));
+          g.fillStyle = fresh ? "#fff" : acc;
+          g.beginPath(); g.arc(cx + r * Math.cos(ang), cy + r * Math.sin(ang), fresh ? 2.4 : 1.3, 0, 7); g.fill();
+        }
+        g.globalAlpha = 1;
+        g.strokeStyle = css("--panel"); g.lineWidth = 2; g.beginPath(); g.moveTo(cx, 0); g.lineTo(cx, 6); g.stroke();
+        const x0 = 2 * R + 12, sw = w - x0, mid = h / 2;
+        g.strokeStyle = line; g.lineWidth = 1; g.beginPath(); g.moveTo(x0, mid + 0.5); g.lineTo(w, mid + 0.5); g.stroke();
+        g.strokeStyle = acc;
+        for (let i = lower(T, t - 10), n = lower(T, t + 0.001); i < n; i++) {
+          const x = Math.round(x0 + sw - ((t - T[i]) / 10) * sw) + 0.5;
+          g.beginPath(); g.moveTo(x, C[i] ? mid + 1 : mid - 9); g.lineTo(x, C[i] ? mid + 10 : mid); g.stroke();
+        }
+      } else if (m.id === "bal") {
         const before = V.bass_before[bi], after = V.bass_after[bi], H0 = h - 8, bw = 26, xl = 6, xr = xl + bw + 10;
         const hh = (d) => H0 * Math.pow(10, -Math.max(0, d) / 20);
         g.strokeStyle = line; g.lineWidth = 1;

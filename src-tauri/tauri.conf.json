@@ -11,9 +11,9 @@
     "windows": [
       {
         "title": "Mixmaster",
-        "width": 1120,
+        "width": 1240,
         "height": 660,
-        "minWidth": 980,
+        "minWidth": 1180,
         "minHeight": 580,
         "dragDropEnabled": true,
         "maxHeight": 740

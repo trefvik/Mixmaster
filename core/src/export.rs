@@ -13,7 +13,7 @@ use mp3lame_encoder::{Bitrate, FlushNoGap, InterleavedPcm};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Analysis;
-use crate::chain::{Chain, HOP};
+use crate::chain::{read_input, Chain, HOP};
 use crate::params::{derive, Derived, Params};
 use crate::pcm::Pcm;
 
@@ -213,10 +213,7 @@ pub fn run(
     let mut outb = vec![0f32; HOP * 2];
     let (mut pos, mut produced, mut hops) = (0usize, 0usize, 0usize);
     while produced < total {
-        let avail = total.saturating_sub(pos).min(HOP);
-        let start = pos.min(total);
-        inb[..avail * 2].copy_from_slice(&s[start * 2..(start + avail) * 2]);
-        inb[avail * 2..].iter_mut().for_each(|v| *v = 0.0);
+        read_input(s, pos, d, &mut inb);
         chain.process_hop(&inb, d, &mut outb);
         pos += HOP;
         let mut o = &outb[..];
