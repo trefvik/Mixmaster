@@ -4,13 +4,16 @@
 //!   mm repairtest <audio file>
 //!   mm howls <audio file>
 //!   mm render <audio file> <out.wav|aiff|flac|mp3|m4a> ['{"level_on":true}'] [16|24|192|256|320]
+//!   mm view <audio file> <out.json>   (the data the UI receives when the file and its saved night are opened)
+//!   mm sets <night .mixmaster.json> [<out folder> <wav|aiff|flac|mp3|m4a> [16|24|192|256|320]]
+//!   (without an out folder it only prints what each set would come out at)
 //! The format follows the file extension. The last argument is bit depth for WAV, AIFF and FLAC, and kbps for MP3 and AAC.
 
 use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use mixmaster_core::{analysis, clicks, export, howl, params, pcm};
+use mixmaster_core::{analysis, clicks, export, howl, night, params, pcm};
 
 fn pct(v: &[f32], q: f32) -> f32 {
     let mut s: Vec<f32> = v.to_vec();
@@ -31,6 +34,12 @@ fn main() -> Result<()> {
 }
 
 fn run(args: &[String], cache: &Path) -> Result<()> {
+    if args[1] == "sets" {
+        return sets(args, cache);
+    }
+    if args[1] == "view" {
+        return view(args, cache);
+    }
     let t = Instant::now();
     let (sr, _) = pcm::decode_to_cache(Path::new(&args[2]), cache, &|_| {})?;
     let pcm = pcm::Pcm::open(cache, sr)?;
@@ -69,15 +78,6 @@ fn run(args: &[String], cache: &Path) -> Result<()> {
         v.level_gain.iter().cloned().fold(f32::INFINITY, f32::min),
         v.level_gain.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
     );
-    if args[1] == "view" {
-        // The same data the UI receives, for testing the UI without the app.
-        let out = serde_json::json!({
-            "path": args[2], "name": Path::new(&args[2]).file_name().map(|n| n.to_string_lossy().into_owned()),
-            "seconds": pcm.seconds(), "sr": sr, "integrated": a.integrated, "lra": a.lra,
-            "peak_db": 20.0 * a.peak.log10(), "params": p, "view": d.view, "restored": false
-        });
-        std::fs::write(args.get(3).ok_or_else(|| anyhow!("missing output file"))?, serde_json::to_string(&out)?)?;
-    }
     if args[1] == "render" {
         let out = args.get(3).ok_or_else(|| anyhow!("missing output file"))?;
         let mut output = export::Output::from_path(Path::new(out))?;
@@ -249,5 +249,91 @@ fn howl_list(pcm: &pcm::Pcm, t_dec: f32) -> Result<()> {
             t.max_prom(), t.asymmetry(), t.rise(fps), ov.join(" ")
         );
     }
+    Ok(())
+}
+
+/// Exports every set of a saved night, as the app does, and prints what each came out at.
+fn sets(args: &[String], cache: &Path) -> Result<()> {
+    let doc = Path::new(&args[2]);
+    let n = night::Night::from_json(&std::fs::read_to_string(doc)?).ok_or_else(|| anyhow!("not a Mixmaster night"))?;
+    let dir = doc.parent().unwrap_or(Path::new("."));
+    let files: Vec<std::path::PathBuf> = n.files.iter().map(|f| dir.join(f)).collect();
+    let ext = args.get(4).map(String::as_str).unwrap_or("wav");
+    let mut output = export::Output::from_path(Path::new(&format!("x.{ext}")))?;
+    if let Some(q) = args.get(5) {
+        let q: u32 = q.parse().map_err(|_| anyhow!("quality must be a number"))?;
+        if q <= 32 { output.bits = q as u16 } else { output.kbps = q }
+    }
+    let t = Instant::now();
+    let (sr, parts) = pcm::decode_many(&files, cache, &|_| {})?;
+    let pcm = pcm::Pcm::open(cache, sr)?;
+    println!("{} files, {:.1} min, decoding {:.1} s", parts.len(), pcm.seconds() / 60.0, t.elapsed().as_secs_f32());
+    let t = Instant::now();
+    let a = analysis::analyse(&pcm, &|_| {})?;
+    println!("analysis {:.1} s", t.elapsed().as_secs_f32());
+    let t = Instant::now();
+    let mut deriver = night::Deriver::default();
+    let plan = deriver.plan(&a, &n, None, false);
+    let view = night::stitch(&a, &plan);
+    println!("plan for {} sets {:.2} s", n.sets.len(), t.elapsed().as_secs_f32());
+    // A change to the night's settings derives every set again, as moving a knob in the app does.
+    let mut changed = n.clone();
+    changed.params.target_lufs -= 0.5;
+    let t = Instant::now();
+    deriver.plan(&a, &changed, None, false);
+    println!("again after a change to the night {:.2} s", t.elapsed().as_secs_f32());
+    let Some(out_dir) = args.get(3).map(Path::new) else {
+        for (s, v) in n.sets.iter().zip(&view.segs) {
+            println!("{} {}: {:.2} → {:.2} LUFS, {} clicks, {} howls", s.id, s.artist, v.original_lufs, v.predicted_lufs, v.click_count, v.howl_count);
+        }
+        return Ok(());
+    };
+    std::fs::create_dir_all(out_dir)?;
+    for (i, (s, stem)) in n.sets.iter().zip(night::file_stems(&n)).enumerate() {
+        let out = out_dir.join(format!("{stem}.{}", output.extension()));
+        let span = night::Night::span(s, sr);
+        let sv = view.segs.iter().find(|v| v.id == s.id);
+        let r = export::render_set(&pcm, &a, &n.effective(s), &span, &out, &output, &night::tags(&n.meta, s, i + 1), &|_| {})?;
+        println!(
+            "{}: expected {:.2} LUFS, got {:.2} LUFS, peak {:.2} dBTP, {} clicks, {:.1} s",
+            out.display(), sv.map_or(f32::NAN, |v| v.predicted_lufs), r.lufs, r.true_peak_db, sv.map_or(0, |v| v.click_count), r.seconds
+        );
+    }
+    Ok(())
+}
+
+/// The same data the UI receives when a file is opened, with its saved night, for testing the UI without the app.
+fn view(args: &[String], cache: &Path) -> Result<()> {
+    let first = Path::new(&args[2]);
+    let mut doc = first.as_os_str().to_owned();
+    doc.push(".mixmaster.json");
+    let saved = std::fs::read_to_string(&doc).ok().and_then(|t| night::Night::from_json(&t));
+    let dir = first.parent().unwrap_or(Path::new("."));
+    let mut n = saved.unwrap_or_default();
+    if n.files.is_empty() {
+        n.files = vec![first.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()];
+    }
+    let files: Vec<std::path::PathBuf> = n.files.iter().map(|f| dir.join(f)).collect();
+    let (sr, parts) = pcm::decode_many(&files, cache, &|_| {})?;
+    let pcm = pcm::Pcm::open(cache, sr)?;
+    let a = analysis::analyse(&pcm, &|_| {})?;
+    let plan = night::Deriver::default().plan(&a, &n, None, false);
+    let nview = night::stitch(&a, &plan);
+    let mut starts = Vec::new();
+    let mut at = 0usize;
+    for p in &parts {
+        starts.push(at as f64 / sr as f64);
+        at += p;
+    }
+    let env: Vec<i16> = mixmaster_core::loudness::sum_power(&a.ms100)
+        .iter()
+        .map(|&p| ((-0.691 + 10.0 * p.max(1e-12).log10()) * 2.0).round().clamp(-240.0, 20.0) as i16)
+        .collect();
+    let out = serde_json::json!({
+        "path": args[2], "name": n.files[0], "files": n.files, "starts": starts,
+        "seconds": pcm.seconds(), "sr": sr, "integrated": a.integrated, "lra": a.lra,
+        "peak_db": 20.0 * a.peak.log10(), "night": n, "nview": nview, "env": env, "restored": true
+    });
+    std::fs::write(args.get(3).ok_or_else(|| anyhow!("missing output file"))?, serde_json::to_string(&out)?)?;
     Ok(())
 }

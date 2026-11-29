@@ -8,5 +8,6 @@ pub mod export;
 pub mod howl;
 pub mod limiter;
 pub mod loudness;
+pub mod night;
 pub mod params;
 pub mod pcm;

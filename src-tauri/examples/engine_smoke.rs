@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mixmaster_core::{analysis, params, pcm};
+use mixmaster_core::{analysis, night, params, pcm};
 use mixmaster_lib::engine::Engine;
 
 fn main() {
@@ -13,15 +13,16 @@ fn main() {
     let (sr, _) = pcm::decode_to_cache(Path::new(&args[1]), &cache, &|_| {}).unwrap();
     let pcm = Arc::new(pcm::Pcm::open(&cache, sr).unwrap());
     let a = analysis::analyse(&pcm, &|_| {}).unwrap();
-    let p = params::Params::default();
-    let engine = Engine::start(pcm.clone(), a.centers.clone(), Arc::new(params::derive(&a, &p, false)));
+    let n = night::Night { params: params::Params::default(), ..Default::default() };
+    let mut deriver = night::Deriver::default();
+    let engine = Engine::start(pcm.clone(), a.centers.clone(), Arc::new(deriver.plan(&a, &n, None, false)));
     let sh = engine.shared.clone();
     sh.seek.store(sr as i64 * 3185, Ordering::Release);
     sh.playing.store(true, Ordering::Relaxed);
     for i in 0..12 {
         std::thread::sleep(Duration::from_millis(250));
         if i == 6 {
-            sh.derived.store(Arc::new(params::derive(&a, &p, true)));
+            sh.plan.store(Arc::new(deriver.plan(&a, &n, None, true)));
             println!("-- switching to A (original, matched loudness)");
         }
         println!(

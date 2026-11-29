@@ -8,18 +8,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mixmaster_core::analysis::{self, Analysis};
-use mixmaster_core::params::{derive, Params, View};
-use mixmaster_core::pcm::{self, Pcm};
 use mixmaster_core::export;
+use mixmaster_core::loudness;
+use mixmaster_core::night::{self, Deriver, Night, NightView};
+use mixmaster_core::pcm::{self, Pcm};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct Session {
-    path: PathBuf,
+    /// The files of the night in playing order. The night is saved next to the first.
+    files: Vec<PathBuf>,
     pcm: Arc<Pcm>,
     analysis: Arc<Analysis>,
-    params: Params,
+    night: Night,
+    /// The set being edited. None edits the night.
+    selected: Option<u64>,
     listen_b: bool,
+    deriver: Deriver,
     engine: engine::Engine,
 }
 
@@ -37,21 +42,27 @@ fn exporting(app: &AppHandle) -> bool {
 
 #[derive(Serialize, Clone)]
 struct Progress {
-    stage: &'static str,
+    stage: String,
     frac: f32,
 }
 
 #[derive(Serialize, Clone)]
 struct Ready {
+    /// The first file. Exports are suggested next to it.
     path: String,
     name: String,
+    /// File names, and where each starts in seconds.
+    files: Vec<String>,
+    starts: Vec<f64>,
     seconds: f64,
     sr: u32,
     integrated: f64,
     lra: f64,
     peak_db: f32,
-    params: Params,
-    view: View,
+    night: Night,
+    nview: NightView,
+    /// Loudness per 100 ms in half dB, for drawing the timeline close up.
+    env: Vec<i16>,
     restored: bool,
 }
 
@@ -72,16 +83,39 @@ fn sidecar(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn apply(s: &Session) -> View {
-    let b = derive(&s.analysis, &s.params, false);
-    let view = b.view.clone();
-    let active = if s.listen_b { b } else { derive(&s.analysis, &s.params, true) };
-    s.engine.shared.derived.store(Arc::new(active));
+fn apply(s: &mut Session) -> NightView {
+    let b = s.deriver.plan(&s.analysis, &s.night, s.selected, false);
+    let view = night::stitch(&s.analysis, &b);
+    let active = if s.listen_b { b } else { s.deriver.plan(&s.analysis, &s.night, s.selected, true) };
+    s.engine.shared.plan.store(Arc::new(active));
     view
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The files to open, in playing order. Opening only the first file of a saved night opens the whole night again.
+fn night_files(paths: &[String]) -> (Vec<PathBuf>, Option<Night>) {
+    let mut files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    files.sort_by(|a, b| night::natural_cmp(&file_name(a), &file_name(b)));
+    files.dedup();
+    let saved = std::fs::read_to_string(sidecar(&files[0])).ok().and_then(|t| Night::from_json(&t));
+    if let (1, Some(n)) = (files.len(), &saved) {
+        let dir = files[0].parent().map(Path::to_path_buf).unwrap_or_default();
+        let all: Vec<PathBuf> = n.files.iter().map(|f| dir.join(f)).collect();
+        if all.len() > 1 && n.files[0] == file_name(&files[0]) && all.iter().all(|p| p.is_file()) {
+            files = all;
+        }
+    }
+    (files, saved)
+}
+
 #[tauri::command]
-fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<(), String> {
+fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("no files to open".into());
+    }
     {
         let mut busy = state.busy.lock().unwrap();
         if *busy {
@@ -95,42 +129,64 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
         let result = (|| -> Result<Ready, String> {
             // Drop the previous session first, so the cache can be overwritten.
             *session.lock().unwrap() = None;
-            let src = PathBuf::from(&path);
+            let (files, saved) = night_files(&paths);
             let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let cache = dir.join("pcm.f32");
             let a1 = app.clone();
-            let (sr, _) = pcm::decode_to_cache(&src, &cache, &move |f| {
-                let _ = a1.emit("progress", Progress { stage: "Reading audio", frac: f });
+            let (sr, parts) = pcm::decode_many(&files, &cache, &move |f| {
+                let _ = a1.emit("progress", Progress { stage: "Reading audio".into(), frac: f });
             })
             .map_err(|e| format!("Could not read the file: {e}"))?;
             let pcm = Arc::new(Pcm::open(&cache, sr).map_err(|e| e.to_string())?);
             let a2 = app.clone();
             let an = analysis::analyse(&pcm, &move |f| {
-                let _ = a2.emit("progress", Progress { stage: "Analysing", frac: f });
+                let _ = a2.emit("progress", Progress { stage: "Analysing".into(), frac: f });
             })
             .map_err(|e| format!("The analysis failed: {e}"))?;
             let analysis = Arc::new(an);
-            let (params, restored) = match std::fs::read_to_string(sidecar(&src)).ok().and_then(|t| serde_json::from_str(&t).ok()) {
-                Some(p) => (p, true),
-                None => (Params::default(), false),
-            };
-            let d = derive(&analysis, &params, false);
-            let view = d.view.clone();
-            let engine = engine::Engine::start(pcm.clone(), analysis.centers.clone(), Arc::new(d));
+            let names: Vec<String> = files.iter().map(|p| file_name(p)).collect();
+            let restored = saved.is_some();
+            let mut night = Night { files: names.clone(), ..Night::default() };
+            if let Some(n) = saved {
+                night.params = n.params;
+                night.meta = n.meta;
+                // Set times only mean something for the same files.
+                if n.files == names {
+                    night.sets = n.sets;
+                }
+            }
+            let mut deriver = Deriver::default();
+            let plan = deriver.plan(&analysis, &night, None, false);
+            let nview = night::stitch(&analysis, &plan);
+            let engine = engine::Engine::start(pcm.clone(), analysis.centers.clone(), Arc::new(plan));
+            let mut starts = Vec::with_capacity(parts.len());
+            let mut at = 0usize;
+            for n in &parts {
+                starts.push(at as f64 / sr as f64);
+                at += n;
+            }
+            let env = loudness::sum_power(&analysis.ms100)
+                .iter()
+                .map(|&p| ((-0.691 + 10.0 * p.max(1e-12).log10()) * 2.0).round().clamp(-240.0, 20.0) as i16)
+                .collect();
             let ready = Ready {
-                name: src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                path: path.clone(),
+                name: if names.len() > 1 { format!("{} +{}", names[0], names.len() - 1) } else { names[0].clone() },
+                path: files[0].to_string_lossy().into_owned(),
+                files: names,
+                starts,
                 seconds: pcm.seconds(),
                 sr,
                 integrated: analysis.integrated,
                 lra: analysis.lra,
                 peak_db: 20.0 * analysis.peak.max(1e-9).log10(),
-                params: params.clone(),
-                view,
+                night: night.clone(),
+                nview,
+                env,
                 restored,
             };
-            *session.lock().unwrap() = Some(Session { path: src, pcm, analysis, params, listen_b: true, engine });
+            *session.lock().unwrap() =
+                Some(Session { files, pcm, analysis, night, selected: None, listen_b: true, deriver, engine });
             Ok(ready)
         })();
         *busy.lock().unwrap() = false;
@@ -146,14 +202,17 @@ fn open_file(app: AppHandle, state: State<'_, AppState>, path: String) -> Result
     Ok(())
 }
 
+/// The whole night from the UI: settings, details and sets, and which set is being edited.
 #[tauri::command]
-fn set_params(state: State<'_, AppState>, params: Params) -> Result<View, String> {
+fn set_night(state: State<'_, AppState>, night: Night, selected: Option<u64>) -> Result<NightView, String> {
     let mut g = state.session.lock().unwrap();
     let s = g.as_mut().ok_or("no file is open")?;
-    s.params = params;
+    let files = std::mem::take(&mut s.night.files);
+    s.night = Night { files, ..night };
+    s.selected = selected;
     let view = apply(s);
-    if let Ok(t) = serde_json::to_string_pretty(&s.params) {
-        let _ = std::fs::write(sidecar(&s.path), t);
+    if let Ok(t) = serde_json::to_string_pretty(&s.night) {
+        let _ = std::fs::write(sidecar(&s.files[0]), t);
     }
     Ok(view)
 }
@@ -223,14 +282,14 @@ fn export_file(app: AppHandle, state: State<'_, AppState>, path: String, output:
         let g = state.session.lock().unwrap();
         let s = g.as_ref().ok_or("no file is open")?;
         s.engine.shared.playing.store(false, Ordering::Relaxed);
-        (s.pcm.clone(), s.analysis.clone(), s.params.clone())
+        (s.pcm.clone(), s.analysis.clone(), s.night.params.clone())
     };
     let exporting = state.exporting.clone();
     exporting.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         let a = app.clone();
         let r = export::render(&pcm, &analysis, &params, Path::new(&path), &output, &move |f| {
-            let _ = a.emit("progress", Progress { stage: "Exporting", frac: f });
+            let _ = a.emit("progress", Progress { stage: "Exporting".into(), frac: f });
         });
         exporting.store(false, Ordering::Relaxed);
         match r {
@@ -239,6 +298,85 @@ fn export_file(app: AppHandle, state: State<'_, AppState>, path: String, output:
             }
             Err(e) => {
                 let _ = app.emit("failed", format!("The export failed: {e}"));
+            }
+        }
+    });
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Planned {
+    name: String,
+    exists: bool,
+}
+
+fn set_paths(s: &Session, dir: &Path, output: &export::Output) -> Vec<PathBuf> {
+    night::file_stems(&s.night).iter().map(|stem| dir.join(format!("{stem}.{}", output.extension()))).collect()
+}
+
+/// The files an export of all sets would write, and whether each is already there.
+#[tauri::command]
+fn export_plan(state: State<'_, AppState>, dir: String, output: export::Output) -> Result<Vec<Planned>, String> {
+    let g = state.session.lock().unwrap();
+    let s = g.as_ref().ok_or("no file is open")?;
+    Ok(set_paths(s, Path::new(&dir), &output)
+        .into_iter()
+        .map(|p| Planned { name: file_name(&p), exists: p.exists() })
+        .collect())
+}
+
+/// Exports each set to its own file in `dir`, one after the other.
+#[tauri::command]
+fn export_sets(app: AppHandle, state: State<'_, AppState>, dir: String, output: export::Output) -> Result<(), String> {
+    if update::running() {
+        return Err("Mixmaster is being updated".into());
+    }
+    let (pcm, analysis, jobs) = {
+        let g = state.session.lock().unwrap();
+        let s = g.as_ref().ok_or("no file is open")?;
+        if s.night.sets.is_empty() {
+            return Err("there are no sets to export".into());
+        }
+        s.engine.shared.playing.store(false, Ordering::Relaxed);
+        let jobs: Vec<_> = s
+            .night
+            .sets
+            .iter()
+            .zip(set_paths(s, Path::new(&dir), &output))
+            .enumerate()
+            .map(|(i, (set, path))| {
+                (path, s.night.effective(set), Night::span(set, s.pcm.sr), night::tags(&s.night.meta, set, i + 1))
+            })
+            .collect();
+        (s.pcm.clone(), s.analysis.clone(), jobs)
+    };
+    let exporting = state.exporting.clone();
+    exporting.store(true, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let n = jobs.len();
+        let mut reports = Vec::with_capacity(n);
+        let mut failed = None;
+        for (i, (path, params, span, tags)) in jobs.iter().enumerate() {
+            let a = app.clone();
+            let stage = format!("Exporting set {} of {n}", i + 1);
+            let r = export::render_set(&pcm, &analysis, params, span, path, &output, tags, &move |f| {
+                let _ = a.emit("progress", Progress { stage: stage.clone(), frac: f });
+            });
+            match r {
+                Ok(rep) => reports.push(rep),
+                Err(e) => {
+                    failed = Some(format!("The export of {} failed: {e}", file_name(path)));
+                    break;
+                }
+            }
+        }
+        exporting.store(false, Ordering::Relaxed);
+        match failed {
+            None => {
+                let _ = app.emit("exported_sets", reports);
+            }
+            Some(e) => {
+                let _ = app.emit("failed", e);
             }
         }
     });
@@ -273,7 +411,18 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![initial_file, open_file, set_params, set_listen, transport, seek, status, export_file])
+        .invoke_handler(tauri::generate_handler![
+            initial_file,
+            open_files,
+            set_night,
+            set_listen,
+            transport,
+            seek,
+            status,
+            export_file,
+            export_plan,
+            export_sets
+        ])
         .build(tauri::generate_context!())
         .expect("could not start Mixmaster")
         .run(|app, event| {

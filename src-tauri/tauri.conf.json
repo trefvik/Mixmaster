@@ -12,11 +12,11 @@
       {
         "title": "Mixmaster",
         "width": 1240,
-        "height": 660,
+        "height": 704,
         "minWidth": 980,
-        "minHeight": 580,
+        "minHeight": 624,
         "dragDropEnabled": true,
-        "maxHeight": 740
+        "maxHeight": 784
       }
     ],
     "security": {

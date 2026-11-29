@@ -216,7 +216,10 @@ impl Chain {
         let mut peak = [0f32; 2];
         let mut lg = 1f32;
         for j in 0..HOP {
-            let g = g0 + (g1 - g0) * (j as f32 / HOP as f32);
+            let mut g = g0 + (g1 - g0) * (j as f32 / HOP as f32);
+            if let Some(f) = &d.fade {
+                g *= f.gain(out_frame + j as i64);
+            }
             let (l, r) = self.limiter.process(out[j * 2] * g, out[j * 2 + 1] * g, d.ceiling, d.limiter_on);
             out[j * 2] = l;
             out[j * 2 + 1] = r;
