@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::Analysis;
 use crate::chain::{read_input, Chain, HOP};
-use crate::params::{derive, Derived, Params};
+use crate::night::Tags;
+use crate::params::{derive, derive_span, Derived, Params, Span};
 use crate::pcm::Pcm;
 
 #[derive(Serialize, Clone, Debug)]
@@ -196,22 +197,26 @@ fn afconvert(args: &[&str], src: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Runs the chain over the whole file and emits exactly as many frames as went in.
+/// Runs the chain over frames `range.0` to `range.1` and emits exactly that many frames. A part that starts later
+/// in the recording is fed from a little earlier, so the chain is settled when its first frame comes out.
 pub fn run(
     pcm: &Pcm,
     d: &Derived,
     centers: &[f32],
+    range: (usize, usize),
     progress: &dyn Fn(f32),
     mut sink: impl FnMut(&[f32]) -> Result<()>,
 ) -> Result<()> {
+    let (start, end) = (range.0.min(pcm.frames), range.1.min(pcm.frames));
     let mut chain = Chain::new(pcm.sr, centers);
-    chain.reset(0);
-    let mut skip = chain.latency();
-    let total = pcm.frames;
+    let feed = start.saturating_sub(2 * pcm.sr as usize);
+    chain.reset(feed);
+    let mut skip = chain.latency() + (start - feed);
+    let total = end.saturating_sub(start);
     let s = pcm.samples();
     let mut inb = vec![0f32; HOP * 2];
     let mut outb = vec![0f32; HOP * 2];
-    let (mut pos, mut produced, mut hops) = (0usize, 0usize, 0usize);
+    let (mut pos, mut produced, mut hops) = (feed, 0usize, 0usize);
     while produced < total {
         read_input(s, pos, d, &mut inb);
         chain.process_hop(&inb, d, &mut outb);
@@ -229,16 +234,50 @@ pub fn run(
         }
         hops += 1;
         if hops % 512 == 0 {
-            progress(produced as f32 / total as f32);
+            progress(produced as f32 / total.max(1) as f32);
         }
     }
     Ok(())
 }
 
+/// Writes the whole recording with settings `p`.
 pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, progress: &dyn Fn(f32)) -> Result<Report> {
+    render_part(pcm, a, p, derive(a, p, false), (0, pcm.frames), out, output, None, progress)
+}
+
+/// Writes one set: only its part of the recording, measured on its own and faded at the edges, with tags.
+#[allow(clippy::too_many_arguments)]
+pub fn render_set(
+    pcm: &Pcm,
+    a: &Analysis,
+    p: &Params,
+    span: &Span,
+    out: &Path,
+    output: &Output,
+    tags: &Tags,
+    progress: &dyn Fn(f32),
+) -> Result<Report> {
+    let d = derive_span(a, p, false, Some(span));
+    render_part(pcm, a, p, d, (span.start as usize, span.end as usize), out, output, Some(tags), progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_part(
+    pcm: &Pcm,
+    a: &Analysis,
+    p: &Params,
+    mut d: Derived,
+    range: (usize, usize),
+    out: &Path,
+    output: &Output,
+    tags: Option<&Tags>,
+    progress: &dyn Fn(f32),
+) -> Result<Report> {
     output.check()?;
+    if range.1.min(pcm.frames) <= range.0 + pcm.sr as usize / 10 {
+        bail!("the part to export is too short");
+    }
     let started = std::time::Instant::now();
-    let mut d = derive(a, p, false);
     let two_pass = p.loud_on;
     // AIFF, FLAC and AAC are produced by afconvert afterwards, and get the last part of the progress.
     let via_temp = matches!(output.format, Format::Aiff | Format::Flac | Format::Aac);
@@ -246,7 +285,7 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
     if two_pass {
         // Pass 1: measure the actual loudness, limiter included, and correct the expected gain.
         let mut meter = EbuR128::new(2, pcm.sr, Mode::I)?;
-        run(pcm, &d, &a.centers, &|f| progress(f * 0.45 * scale), |buf| {
+        run(pcm, &d, &a.centers, range, &|f| progress(f * 0.45 * scale), |buf| {
             meter.add_frames_f32(buf)?;
             Ok(())
         })?;
@@ -265,7 +304,7 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
     };
     let mut meter = EbuR128::new(2, pcm.sr, Mode::I | Mode::LRA | Mode::TRUE_PEAK)?;
     let (base, span) = if two_pass { (0.45, 0.55) } else { (0.0, 1.0) };
-    run(pcm, &d, &a.centers, &|f| progress((base + f * span) * scale), |buf| {
+    run(pcm, &d, &a.centers, range, &|f| progress((base + f * span) * scale), |buf| {
         meter.add_frames_f32(buf)?;
         sink.write(buf)
     })?;
@@ -276,6 +315,9 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
             Format::Flac => afconvert(&["-f", "flac", "-d", "flac"], &t.0, out)?,
             _ => afconvert(&["-f", "m4af", "-d", "aac", "-b", &(output.kbps * 1000).to_string(), "-s", "0", "-q", "127"], &t.0, out)?,
         }
+    }
+    if let Some(t) = tags {
+        write_tags(out, output.format, t)?;
     }
     let tp = meter.true_peak(0)?.max(meter.true_peak(1)?);
     progress(1.0);
@@ -288,9 +330,38 @@ pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, 
     })
 }
 
+/// Writes artist, title, album and date into the file: ID3 in MP3, AIFF and WAV (and RIFF INFO in WAV as well),
+/// Vorbis comments in FLAC and iTunes tags in AAC.
+pub fn write_tags(path: &Path, format: Format, t: &Tags) -> Result<()> {
+    use lofty::config::WriteOptions;
+    use lofty::tag::{Accessor, ItemKey, Tag, TagExt, TagType};
+    let kinds: &[TagType] = match format {
+        Format::Wav => &[TagType::Id3v2, TagType::RiffInfo],
+        Format::Aiff | Format::Mp3 => &[TagType::Id3v2],
+        Format::Flac => &[TagType::VorbisComments],
+        Format::Aac => &[TagType::Mp4Ilst],
+    };
+    for &kind in kinds {
+        let mut tag = Tag::new(kind);
+        tag.set_title(t.title.clone());
+        if let Some(a) = &t.artist {
+            tag.set_artist(a.clone());
+        }
+        if let Some(a) = &t.album {
+            tag.set_album(a.clone());
+        }
+        if let Some(d) = &t.date {
+            tag.insert_text(ItemKey::RecordingDate, d.clone());
+        }
+        tag.save_to_path(path, WriteOptions::default()).map_err(|e| anyhow!("could not write tags: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::params::Fade;
 
     #[test]
     fn dither_keeps_the_level_and_stays_within_one_lsb() {
@@ -315,6 +386,70 @@ mod tests {
             let s = q.sample(1.0);
             assert!((-32_768..=32_767).contains(&s));
         }
+    }
+
+    fn all_off() -> Params {
+        Params {
+            balance_on: false,
+            rumble_on: false,
+            click_on: false,
+            howl_on: false,
+            level_on: false,
+            loud_on: false,
+            ..Params::default()
+        }
+    }
+
+    /// A set comes out exactly its length, sample for sample in line with the recording, faded at both ends and
+    /// tagged.
+    #[test]
+    fn a_set_is_cut_in_line_faded_and_tagged() {
+        let sr = 48_000u32;
+        let dir = std::env::temp_dir().join(format!("mixmaster-test-set-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("pcm.f32");
+        let mut rng = 0x1234_5678u32;
+        let mut noise = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng >> 8) as f32 / 16_777_216.0 - 0.5
+        };
+        let samples: Vec<f32> = (0..sr as usize * 20 * 2).map(|_| noise() * 0.2).collect();
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        std::fs::write(&cache, bytes).unwrap();
+        let pcm = Pcm::open(&cache, sr).unwrap();
+        let a = crate::analysis::analyse(&pcm, &|_| {}).unwrap();
+        let span = Span { start: 5 * sr as u64 + 123, end: 12 * sr as u64, fade_in_s: 1.0, fade_out_s: 2.0 };
+        let out = dir.join("set.wav");
+        let tags = Tags { artist: Some("Artist".into()), title: "Artist @ Club".into(), album: Some("Club, 2026-11-28".into()), date: Some("2026-11-28".into()) };
+        render_set(&pcm, &a, &all_off(), &span, &out, &Output { format: Format::Wav, bits: 24, kbps: 320 }, &tags, &|_| {}).unwrap();
+
+        let mut r = hound::WavReader::open(&out).unwrap();
+        let got: Vec<f32> = r.samples::<i32>().map(|v| v.unwrap() as f32 / 8_388_607.0).collect();
+        let n = (span.end - span.start) as usize;
+        assert_eq!(got.len(), n * 2);
+        let start = span.start as usize;
+        let fade = |k: usize| Fade { start: span.start as i64, end: span.end as i64, fade_in: sr as i64, fade_out: 2 * sr as i64 }.gain((start + k) as i64);
+        let mut worst = 0f32;
+        for k in (0..n).step_by(7) {
+            for ch in 0..2 {
+                let want = samples[(start + k) * 2 + ch] * fade(k);
+                worst = worst.max((got[k * 2 + ch] - want).abs());
+            }
+        }
+        assert!(worst < 2e-3, "out of line with the recording by {worst}");
+        assert!(got[0].abs() < 1e-4 && got[n * 2 - 1].abs() < 1e-4);
+
+        use lofty::file::TaggedFileExt;
+        use lofty::tag::{Accessor, TagType};
+        let f = lofty::read_from_path(&out).unwrap();
+        let id3 = f.tag(TagType::Id3v2).unwrap();
+        assert_eq!(id3.title().as_deref(), Some("Artist @ Club"));
+        assert_eq!(id3.artist().as_deref(), Some("Artist"));
+        assert_eq!(id3.album().as_deref(), Some("Club, 2026-11-28"));
+        assert!(f.tag(TagType::RiffInfo).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -14,6 +14,7 @@ rayon = "1"
 ebur128 = "0.1"
 anyhow = "1"
 mp3lame-encoder = { version = "0.3.0", features = ["std"] }
+lofty = "0.25"
 
 [[bin]]
 name = "mm"

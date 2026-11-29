@@ -9,7 +9,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use mixmaster_core::chain::{read_input, Chain, HOP};
-use mixmaster_core::params::Derived;
+use mixmaster_core::night::Plan;
 use mixmaster_core::pcm::Pcm;
 
 const RING_FRAMES: usize = 6144;
@@ -19,7 +19,8 @@ pub struct Shared {
     pub seek: AtomicI64,
     /// Roughly the frame being heard right now.
     pub heard: AtomicU64,
-    pub derived: ArcSwap<Derived>,
+    /// What to play with at each position: the sets and the night.
+    pub plan: ArcSwap<Plan>,
     pub peak_l: AtomicU32,
     pub peak_r: AtomicU32,
     pub lim_gain: AtomicU32,
@@ -34,12 +35,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(pcm: Arc<Pcm>, centers: Vec<f32>, derived: Arc<Derived>) -> Self {
+    pub fn start(pcm: Arc<Pcm>, centers: Vec<f32>, plan: Arc<Plan>) -> Self {
         let shared = Arc::new(Shared {
             playing: AtomicBool::new(false),
             seek: AtomicI64::new(-1),
             heard: AtomicU64::new(0),
-            derived: ArcSwap::new(derived),
+            plan: ArcSwap::new(plan),
             peak_l: AtomicU32::new(0),
             peak_r: AtomicU32::new(0),
             lim_gain: AtomicU32::new(1f32.to_bits()),
@@ -174,9 +175,11 @@ fn run(pcm: Arc<Pcm>, centers: Vec<f32>, shared: Arc<Shared>) -> Result<(), Stri
             shared.playing.store(false, Ordering::Relaxed);
             continue;
         }
-        let d = shared.derived.load();
-        read_input(samples, pos, &d, &mut inb);
-        chain.process_hop(&inb, &d, &mut outb);
+        // Chosen by the position coming out of the chain, so a set's fade-out is heard to its end.
+        let plan = shared.plan.load();
+        let d = plan.at(pos.saturating_sub(latency) as u64);
+        read_input(samples, pos, d, &mut inb);
+        chain.process_hop(&inb, d, &mut outb);
         pos += HOP;
 
         if (ratio - 1.0).abs() < 1e-9 {

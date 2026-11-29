@@ -101,7 +101,46 @@ pub struct Derived {
     pub gain_db: Vec<f32>,
     pub limiter_on: bool,
     pub ceiling: f32,
+    /// Fade in and out at the edges of a set. None for the whole recording.
+    pub fade: Option<Fade>,
     pub view: View,
+}
+
+/// A part of the recording measured and faded on its own: one set of a night. In frames and seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+    pub fade_in_s: f32,
+    pub fade_out_s: f32,
+}
+
+/// Fades at the edges of a set, in frames. Applied where the gain is, so playback and export fade alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    pub start: i64,
+    pub end: i64,
+    pub fade_in: i64,
+    pub fade_out: i64,
+}
+
+impl Fade {
+    /// Gain at `frame`: an S-curve from 0 at the first frame of the set and down to 0 at the last. 1 outside the set,
+    /// where another part of the night is playing.
+    pub fn gain(&self, frame: i64) -> f32 {
+        if frame < self.start || frame >= self.end {
+            return 1.0;
+        }
+        let s = |x: f32| 0.5 - 0.5 * (std::f32::consts::PI * x.clamp(0.0, 1.0)).cos();
+        let mut g = 1.0;
+        if self.fade_in > 0 && frame - self.start < self.fade_in {
+            g *= s((frame - self.start) as f32 / self.fade_in as f32);
+        }
+        if self.fade_out > 0 && self.end - 1 - frame < self.fade_out {
+            g *= s((self.end - 1 - frame) as f32 / self.fade_out as f32);
+        }
+        g
+    }
 }
 
 /// Numbers for the UI.
@@ -182,6 +221,12 @@ pub fn click_threshold(amount: f32) -> f32 {
 }
 
 pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
+    derive_span(a, p, bypass, None)
+}
+
+/// As `derive`, with loudness measured and evened out only within `span`, and fades at its edges. The tables still
+/// cover the whole recording, so the chain reads them by the same position.
+pub fn derive_span(a: &Analysis, p: &Params, bypass: bool, span: Option<&Span>) -> Derived {
     let (blocks, bands) = (a.blocks, a.bands());
     let cp = CurveParams { smooth_s: p.smooth_s, max_db: p.max_db, ..Default::default() };
     let c = curves::compute(a, &cp);
@@ -254,8 +299,18 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         delta[t0] * (1.0 - f) + delta[t1] * f
     };
     let after_bal: Vec<f64> = (0..n).map(|i| before[i] * block_factor(i)).collect();
-    let i_orig = loudness::integrated(&before);
-    let i_bal = loudness::integrated(&after_bal);
+    // The 100 ms values the loudness is measured over.
+    let (i0, i1) = match span {
+        Some(s) => {
+            let per = sr / 10.0;
+            let i0 = ((s.start as f64 / per).floor() as usize).min(n);
+            let i1 = ((s.end as f64 / per).ceil() as usize).clamp(i0, n);
+            (i0, i1)
+        }
+        None => (0, n),
+    };
+    let i_orig = loudness::integrated(&before[i0..i1]);
+    let i_bal = loudness::integrated(&after_bal[i0..i1]);
 
     // Level evening: slow loudness against integrated loudness, clamped and scaled by amount.
     let mut lev = vec![0f32; n];
@@ -281,7 +336,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         }
     }
     let after_lev: Vec<f64> = (0..n).map(|i| after_bal[i] * 10f64.powf(lev[i] as f64 / 10.0)).collect();
-    let i_lev = loudness::integrated(&after_lev);
+    let i_lev = loudness::integrated(&after_lev[i0..i1]);
     let static_gain = if p.loud_on { p.target_lufs as f64 - i_lev } else { 0.0 };
     let predicted = i_lev + static_gain;
 
@@ -293,6 +348,12 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
             })
             .collect()
     };
+    let fade = span.map(|s| Fade {
+        start: s.start as i64,
+        end: s.end as i64,
+        fade_in: (s.fade_in_s.max(0.0) as f64 * sr) as i64,
+        fade_out: (s.fade_out_s.max(0.0) as f64 * sr) as i64,
+    });
     let bass_before = curves::band_mean(&c, &a.centers, 30.0, 125.0);
     let mid_before = curves::band_mean(&c, &a.centers, 200.0, 2000.0);
     let view = View {
@@ -334,6 +395,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
             gain_db: vec![match_gain; n.max(1)],
             limiter_on: p.match_ab && match_gain > 0.0,
             ceiling: 10f32.powf(p.ceiling_db / 20.0),
+            fade,
             view,
         };
     }
@@ -353,6 +415,7 @@ pub fn derive(a: &Analysis, p: &Params, bypass: bool) -> Derived {
         gain_db: lev.iter().map(|v| v + static_gain as f32).collect(),
         limiter_on: p.loud_on,
         ceiling: 10f32.powf(p.ceiling_db / 20.0),
+        fade,
         view,
     }
 }

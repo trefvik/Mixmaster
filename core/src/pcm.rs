@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 use memmap2::Mmap;
@@ -49,6 +49,47 @@ impl Pcm {
 
 /// Decodes `src` into `cache`. Mono is doubled to stereo, more than two channels are cut to the first two.
 pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Result<(u32, usize)> {
+    let (sr, parts) = decode_many(&[src.to_path_buf()], cache, progress)?;
+    Ok((sr, parts.iter().sum()))
+}
+
+/// Decodes several files one after the other into one `cache`, with no gap between them. Recorders split a long
+/// recording into files of a few gigabytes, and this joins them again. All files must have the same sample rate.
+/// Returns the sample rate and the length in frames of each file.
+pub fn decode_many(srcs: &[PathBuf], cache: &Path, progress: &dyn Fn(f32)) -> Result<(u32, Vec<usize>)> {
+    if srcs.is_empty() {
+        return Err(anyhow!("no files to read"));
+    }
+    // Progress is shared out by file size, which follows the length closely enough for one format.
+    let sizes: Vec<f64> = srcs.iter().map(|p| std::fs::metadata(p).map(|m| m.len() as f64).unwrap_or(1.0).max(1.0)).collect();
+    let total: f64 = sizes.iter().sum();
+    let mut out = BufWriter::with_capacity(1 << 20, File::create(cache)?);
+    let mut sr = 0u32;
+    let mut parts = Vec::with_capacity(srcs.len());
+    let mut done = 0f64;
+    for (i, src) in srcs.iter().enumerate() {
+        let (base, w) = (done / total, sizes[i] / total);
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (r, n) = decode_into(src, &mut out, &|f| progress((base + f as f64 * w) as f32)).map_err(|e| {
+            if srcs.len() > 1 {
+                anyhow!("{name}: {e}")
+            } else {
+                e
+            }
+        })?;
+        if sr != 0 && r != sr {
+            return Err(anyhow!("{name} is {r} Hz while the files before it are {sr} Hz. Only files with the same sample rate can be joined"));
+        }
+        sr = r;
+        parts.push(n);
+        done += sizes[i];
+    }
+    out.flush()?;
+    progress(1.0);
+    Ok((sr, parts))
+}
+
+fn decode_into(src: &Path, out: &mut impl Write, progress: &dyn Fn(f32)) -> Result<(u32, usize)> {
     let file = File::open(src)?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -68,7 +109,6 @@ pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Resu
     let mut sr = track.codec_params.sample_rate.unwrap_or(0);
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
 
-    let mut out = BufWriter::with_capacity(1 << 20, File::create(cache)?);
     let mut frames = 0usize;
     let mut sbuf: Option<SampleBuffer<f32>> = None;
     let mut tmp: Vec<f32> = Vec::new();
@@ -115,10 +155,47 @@ pub fn decode_to_cache(src: &Path, cache: &Path, progress: &dyn Fn(f32)) -> Resu
             progress((frames as f32 / total as f32).min(1.0));
         }
     }
-    out.flush()?;
     if sr == 0 || frames == 0 {
         return Err(anyhow!("the file contains no readable audio"));
     }
     progress(1.0);
     Ok((sr, frames))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav(path: &Path, sr: u32, frames: std::ops::Range<i32>) {
+        let spec = hound::WavSpec { channels: 2, sample_rate: sr, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in frames {
+            w.write_sample((i % 30_000) as i16).unwrap();
+            w.write_sample(-((i % 30_000) as i16)).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[test]
+    fn split_files_join_without_a_gap() {
+        let dir = std::env::temp_dir().join(format!("mixmaster-test-join-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let parts = [dir.join("a_1.wav"), dir.join("a_2.wav"), dir.join("a_3.wav")];
+        wav(&parts[0], 48_000, 0..70_001);
+        wav(&parts[1], 48_000, 70_001..150_000);
+        wav(&parts[2], 48_000, 150_000..150_777);
+        let cache = dir.join("pcm.f32");
+        let (sr, lens) = decode_many(&parts, &cache, &|_| {}).unwrap();
+        assert_eq!((sr, lens), (48_000, vec![70_001, 79_999, 777]));
+        let pcm = Pcm::open(&cache, sr).unwrap();
+        assert_eq!(pcm.frames, 150_777);
+        let s = pcm.samples();
+        for i in [0usize, 70_000, 70_001, 70_002, 149_999, 150_000, 150_776] {
+            assert_eq!((s[i * 2] * 32_768.0).round() as i32, (i % 30_000) as i32, "frame {i}");
+        }
+        wav(&parts[2], 44_100, 0..1000);
+        let e = decode_many(&parts, &cache, &|_| {}).unwrap_err().to_string();
+        assert!(e.contains("44100 Hz"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
