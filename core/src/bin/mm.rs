@@ -3,7 +3,8 @@
 //!   mm clicks <audio file> [events.json]
 //!   mm repairtest <audio file>
 //!   mm howls <audio file>
-//!   mm render <audio file> <out.wav|aiff|flac|mp3|m4a> ['{"level_on":true}'] [16|24|192|256|320]
+//!   mm render <audio file> <out.wav|aiff|flac|mp3|m4a> ['{"normalize_on":true}'] [16|24|192|256|320]
+//!   (the settings may hold "parts": [...], as saved in a night)
 //!   mm view <audio file> <out.json>   (the data the UI receives when the file and its saved night are opened)
 //!   mm sets <night .mixmaster.json> [<out folder> <wav|aiff|flac|mp3|m4a> [16|24|192|256|320]]
 //!   (without an out folder it only prints what each set would come out at)
@@ -56,11 +57,15 @@ fn run(args: &[String], cache: &Path) -> Result<()> {
     let t = Instant::now();
     let a = analysis::analyse(&pcm, &|_| {})?;
     let t_an = t.elapsed().as_secs_f32();
-    let p: params::Params = match args.get(4) {
-        Some(j) => serde_json::from_str(j)?,
-        None => params::Params::default(),
+    let (p, parts): (params::Params, Vec<params::Part>) = match args.get(4) {
+        Some(j) => {
+            let mut v: serde_json::Value = serde_json::from_str(j)?;
+            let parts = v.as_object_mut().and_then(|o| o.remove("parts")).map(serde_json::from_value).transpose()?.unwrap_or_default();
+            (serde_json::from_value(v)?, parts)
+        }
+        None => (params::Params::default(), Vec::new()),
     };
-    let d = params::derive(&a, &p, false);
+    let d = params::derive(&a, &p, &parts, false);
     println!(
         "duration {:.1} s, {} Hz, decoding {:.1} s, analysis {:.1} s",
         pcm.seconds(), sr, t_dec, t_an
@@ -73,10 +78,12 @@ fn run(args: &[String], cache: &Path) -> Result<()> {
         pct(&v.bass_after, 0.05), pct(&v.bass_after, 0.95)
     );
     println!(
-        "expected: gain {:.2} dB, loudness {:.2} LUFS, level evening {:.1} to {:.1} dB",
+        "expected: gain {:.2} dB, loudness {:.2} LUFS, normalizing {:.1} to {:.1} dB, parts {:.1} to {:.1} dB",
         v.static_gain_db, v.predicted_lufs,
-        v.level_gain.iter().cloned().fold(f32::INFINITY, f32::min),
-        v.level_gain.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
+        v.normalize_gain.iter().cloned().fold(f32::INFINITY, f32::min),
+        v.normalize_gain.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+        v.parts_gain.iter().cloned().fold(f32::INFINITY, f32::min),
+        v.parts_gain.iter().cloned().fold(f32::NEG_INFINITY, f32::max)
     );
     if args[1] == "render" {
         let out = args.get(3).ok_or_else(|| anyhow!("missing output file"))?;
@@ -85,7 +92,7 @@ fn run(args: &[String], cache: &Path) -> Result<()> {
             let q: u32 = q.parse().map_err(|_| anyhow!("quality must be a number"))?;
             if q <= 32 { output.bits = q as u16 } else { output.kbps = q }
         }
-        let r = export::render(&pcm, &a, &p, Path::new(out), &output, &|_| {})?;
+        let r = export::render(&pcm, &a, &p, &parts, Path::new(out), &output, &|_| {})?;
         println!("{}", serde_json::to_string(&r)?);
     }
     Ok(())
@@ -293,7 +300,7 @@ fn sets(args: &[String], cache: &Path) -> Result<()> {
         let out = out_dir.join(format!("{stem}.{}", output.extension()));
         let span = night::Night::span(s, sr);
         let sv = view.segs.iter().find(|v| v.id == s.id);
-        let r = export::render_set(&pcm, &a, &n.effective(s), &span, &out, &output, &night::tags(&n.meta, s, i + 1), &|_| {})?;
+        let r = export::render_set(&pcm, &a, &n.effective(s), &n.parts, &span, &out, &output, &night::tags(&n.meta, s, i + 1), &|_| {})?;
         println!(
             "{}: expected {:.2} LUFS, got {:.2} LUFS, peak {:.2} dBTP, {} clicks, {:.1} s",
             out.display(), sv.map_or(f32::NAN, |v| v.predicted_lufs), r.lufs, r.true_peak_db, sv.map_or(0, |v| v.click_count), r.seconds
@@ -332,7 +339,10 @@ fn view(args: &[String], cache: &Path) -> Result<()> {
     let out = serde_json::json!({
         "path": args[2], "name": n.files[0], "files": n.files, "starts": starts,
         "seconds": pcm.seconds(), "sr": sr, "integrated": a.integrated, "lra": a.lra,
-        "peak_db": 20.0 * a.peak.log10(), "night": n, "nview": nview, "env": env, "restored": true
+        "peak_db": 20.0 * a.peak.log10(), "night": n, "nview": nview, "env": env, "restored": true,
+        // The EQ's spectrum for the night and for each part, as the app's spectrum command gives them.
+        "spectra": std::iter::once((0.0, pcm.seconds())).chain(n.parts.iter().map(|x| (x.start, x.end)))
+            .map(|(t0, t1)| serde_json::json!({"start": t0, "end": t1, "db": a.spectrum(t0, t1)})).collect::<Vec<_>>()
     });
     std::fs::write(args.get(3).ok_or_else(|| anyhow!("missing output file"))?, serde_json::to_string(&out)?)?;
     Ok(())

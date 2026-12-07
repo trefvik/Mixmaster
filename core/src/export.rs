@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Analysis;
 use crate::chain::{read_input, Chain, HOP};
 use crate::night::Tags;
-use crate::params::{derive, derive_span, Derived, Params, Span};
+use crate::params::{derive, derive_span, Derived, Params, Part, Span};
 use crate::pcm::Pcm;
 
 #[derive(Serialize, Clone, Debug)]
@@ -240,9 +240,9 @@ pub fn run(
     Ok(())
 }
 
-/// Writes the whole recording with settings `p`.
-pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, out: &Path, output: &Output, progress: &dyn Fn(f32)) -> Result<Report> {
-    render_part(pcm, a, p, derive(a, p, false), (0, pcm.frames), out, output, None, progress)
+/// Writes the whole recording with settings `p` and the night's parts.
+pub fn render(pcm: &Pcm, a: &Analysis, p: &Params, parts: &[Part], out: &Path, output: &Output, progress: &dyn Fn(f32)) -> Result<Report> {
+    render_part(pcm, a, p, derive(a, p, parts, false), (0, pcm.frames), out, output, None, progress)
 }
 
 /// Writes one set: only its part of the recording, measured on its own and faded at the edges, with tags.
@@ -251,13 +251,14 @@ pub fn render_set(
     pcm: &Pcm,
     a: &Analysis,
     p: &Params,
+    parts: &[Part],
     span: &Span,
     out: &Path,
     output: &Output,
     tags: &Tags,
     progress: &dyn Fn(f32),
 ) -> Result<Report> {
-    let d = derive_span(a, p, false, Some(span));
+    let d = derive_span(a, p, parts, false, Some(span));
     render_part(pcm, a, p, d, (span.start as usize, span.end as usize), out, output, Some(tags), progress)
 }
 
@@ -391,10 +392,10 @@ mod tests {
     fn all_off() -> Params {
         Params {
             balance_on: false,
-            rumble_on: false,
+            eq_on: false,
             click_on: false,
             howl_on: false,
-            level_on: false,
+            normalize_on: false,
             loud_on: false,
             ..Params::default()
         }
@@ -423,7 +424,7 @@ mod tests {
         let span = Span { start: 5 * sr as u64 + 123, end: 12 * sr as u64, fade_in_s: 1.0, fade_out_s: 2.0 };
         let out = dir.join("set.wav");
         let tags = Tags { artist: Some("Artist".into()), title: "Artist @ Club".into(), album: Some("Club, 2026-11-28".into()), date: Some("2026-11-28".into()) };
-        render_set(&pcm, &a, &all_off(), &span, &out, &Output { format: Format::Wav, bits: 24, kbps: 320 }, &tags, &|_| {}).unwrap();
+        render_set(&pcm, &a, &all_off(), &[], &span, &out, &Output { format: Format::Wav, bits: 24, kbps: 320 }, &tags, &|_| {}).unwrap();
 
         let mut r = hound::WavReader::open(&out).unwrap();
         let got: Vec<f32> = r.samples::<i32>().map(|v| v.unwrap() as f32 / 8_388_607.0).collect();
@@ -449,6 +450,57 @@ mod tests {
         assert_eq!(id3.artist().as_deref(), Some("Artist"));
         assert_eq!(id3.album().as_deref(), Some("Club, 2026-11-28"));
         assert!(f.tag(TagType::RiffInfo).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part lifts its stretch by its gain and fades in and out over its ramps, the EQ shapes the spectrum, and the
+    /// loudness the settings predict is what comes out.
+    #[test]
+    fn parts_and_eq_do_what_they_say() {
+        use crate::eq::{Band, Shape};
+        let sr = 48_000u32;
+        let dir = std::env::temp_dir().join(format!("mixmaster-test-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("pcm.f32");
+        let mut rng = 0x9e37_79b9u32;
+        let mut noise = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng >> 8) as f32 / 16_777_216.0 - 0.5
+        };
+        let secs = 40usize;
+        let samples: Vec<f32> = (0..sr as usize * secs * 2).map(|_| noise() * 0.1).collect();
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        std::fs::write(&cache, bytes).unwrap();
+        let pcm = Pcm::open(&cache, sr).unwrap();
+        let a = crate::analysis::analyse(&pcm, &|_| {}).unwrap();
+        let mut p = all_off();
+        p.eq_on = true;
+        p.eq = vec![Band { shape: Shape::Bell, hz: 1000.0, db: 6.0, q: 1.0, ..Band::default() }];
+        p.parts_on = true;
+        let part = Part { id: 1, start: 15.0, end: 30.0, rise: 3.0, fall: 3.0, db: 6.0, eq: Vec::new() };
+        let d = derive(&a, &p, std::slice::from_ref(&part), false);
+        let mut out: Vec<f32> = Vec::with_capacity(samples.len());
+        run(&pcm, &d, &a.centers, (0, pcm.frames), &|_| {}, |b| {
+            out.extend_from_slice(b);
+            Ok(())
+        })
+        .unwrap();
+        let rms = |v: &[f32], t0: f64, t1: f64| {
+            let (i0, i1) = ((t0 * sr as f64) as usize * 2, (t1 * sr as f64) as usize * 2);
+            10.0 * (v[i0..i1].iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / (i1 - i0) as f64).log10()
+        };
+        // Inside the part, after its rise, it is 6 dB up on outside it. Halfway up the rise, 3 dB.
+        let lift = (rms(&out, 20.0, 26.0) - rms(&samples, 20.0, 26.0)) - (rms(&out, 4.0, 12.0) - rms(&samples, 4.0, 12.0));
+        assert!((lift - 6.0).abs() < 0.1, "the part lifts by {lift:.2} dB");
+        let half = (rms(&out, 16.45, 16.55) - rms(&samples, 16.45, 16.55)) - (rms(&out, 4.0, 12.0) - rms(&samples, 4.0, 12.0));
+        assert!((half - 3.0).abs() < 0.6, "halfway up the rise: {half:.2} dB");
+        // The prediction the UI shows is what is measured.
+        let mut meter = EbuR128::new(2, sr, Mode::I).unwrap();
+        meter.add_frames_f32(&out).unwrap();
+        let got = meter.loudness_global().unwrap();
+        assert!((got - d.view.predicted_lufs as f64).abs() < 0.3, "predicted {:.2} LUFS, measured {got:.2}", d.view.predicted_lufs);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

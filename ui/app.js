@@ -19,6 +19,8 @@
   // N is the night as saved: settings, details and sets. P is the settings being edited, the night's or the
   // selected set's. V is the night's view, each part as the set heard there processes it.
   let info = null, N = null, NV = null, P = null, V = null, sel = null, env = [], listenB = true, exporting = false, shownError = null;
+  // The selected part, by id. Parts belong to the night, whichever set is selected.
+  let selPart = null;
   let st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
   let tv = { t0: 0, t1: 1 };
 
@@ -44,7 +46,57 @@
   const setNo = (s) => N.sets.indexOf(s) + 1;
   const where = () => (selSet() ? "set" : N && N.sets.length ? "night" : "mix");
 
-  // In the order the audio goes through them. Rumble and Balance share one FFT pass, Level and Loudness one gain.
+  // ---------- parts ----------
+  function partsByTime() { return N ? [...(N.parts || [])].sort((a, b) => a.start - b.start) : []; }
+  function curPart() { return N && selPart != null ? (N.parts || []).find((x) => x.id === selPart) || null : null; }
+  function partNo(x) { return partsByTime().indexOf(x) + 1; }
+  function mmss(v) { v = Math.round(v); return Math.floor(v / 60) + ":" + String(v % 60).padStart(2, "0"); }
+  // Other parts that play at the same time as `x`.
+  function overlaps(x) { return partsByTime().filter((o) => o !== x && o.start < x.end && o.end > x.start); }
+  function partSub() {
+    const x = curPart();
+    if (!x) return N && (N.parts || []).length ? "none selected" : "no parts";
+    const o = overlaps(x);
+    return clock(x.start) + " – " + clock(x.end) + (o.length ? ", overlaps " + o.map(partNo).join(", ") : "");
+  }
+  function partSet(changes) {
+    const x = curPart();
+    if (!x) return;
+    Object.assign(x, changes);
+    staticLayer = null;
+    renderMods(); renderFull();
+    queue();
+  }
+  // A ramp cannot be longer than what the other ramp leaves of the part.
+  function partRamp(k, v) {
+    const x = curPart();
+    if (!x) return;
+    const other = k === "rise" ? x.fall : x.rise;
+    partSet({ [k]: clamp(v, 0, Math.max(0, x.end - x.start - other)) });
+  }
+  function selectPart(id) {
+    selPart = id;
+    staticLayer = null;
+    renderMods();
+    if (fullMode === "part") { if (curPart()) { loadSpectra(); renderFull(); } else closeFull(); }
+  }
+  function stepPart(d) {
+    const ps = partsByTime();
+    if (!ps.length) return;
+    const i = ps.indexOf(curPart());
+    const x = ps[clamp(i < 0 ? (d > 0 ? 0 : ps.length - 1) : i + d, 0, ps.length - 1)];
+    selectPart(x.id);
+    if (x.start < tv.t0 || x.end > tv.t1) setView(x.start - (x.end - x.start) * 0.25, x.end + (x.end - x.start) * 0.25);
+  }
+  function removePart() {
+    const x = curPart();
+    if (!x) return;
+    N.parts = N.parts.filter((o) => o !== x);
+    selectPart(null);
+    queue();
+  }
+
+  // In the order the audio goes through them. Normalize, Parts and Loudness share one gain.
   const pct = (v) => Math.round(v * 100) + "%";
   const howlsOn = () => (selSet() ? curSeg().howl_count || 0 : V && V.howls ? V.howls.filter((h) => !h.off).length : 0);
   const clicksIn = () => (selSet() ? curSeg().click_count || 0 : V ? V.click_count : 0);
@@ -61,8 +113,6 @@
         { type: "toggle", key: "howl_listen", label: "Listen", text: "REMOVED ONLY" },
         { type: "range", key: "howl_sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.05, fmt: pct },
       ] },
-    { id: "rum", title: "Rumble", on: "rumble_on", sub: () => "cuts below",
-      knob: { key: "rumble_hz", min: 10, max: 60, def: 20, step: 1, fmt: (v) => Math.round(v) + " Hz" }, extras: [] },
     { id: "bal", title: "Balance", on: "balance_on", sub: () => "level and phase per period",
       knob: { key: "balance_amount", min: 0, max: 1, def: 1, fmt: pct },
       extras: [
@@ -70,11 +120,21 @@
         { type: "range", key: "smooth_s", label: "Smoothing", min: 15, max: 120, step: 5, fmt: (v) => v + " s" },
         { type: "range", key: "max_db", label: "Max", min: 3, max: 24, step: 1, fmt: (v) => v + " dB" },
       ] },
-    { id: "lev", title: "Level", on: "level_on", sub: () => "evens out between tracks",
-      knob: { key: "level_amount", min: 0, max: 1, def: 0.5, fmt: pct },
+    { id: "eq", title: "EQ", on: "eq_on", sub: () => { const n = (P.eq || []).filter((b) => b.on).length; return "of the curve, " + (n === 1 ? "1 band" : n + " bands"); },
+      knob: { key: "eq_amount", min: 0, max: 1.5, def: 1, fmt: pct }, open: () => openFull("set"),
+      extras: [{ type: "button", label: "", text: "FULL VIEW", fn: () => openFull("set") }] },
+    { id: "lev", title: "Normalize", on: "normalize_on", sub: () => "evens out between tracks",
+      knob: { key: "normalize_amount", min: 0, max: 1, def: 0.5, fmt: pct },
       extras: [
-        { type: "range", key: "level_window_s", label: "Window", min: 10, max: 120, step: 5, fmt: (v) => v + " s" },
-        { type: "range", key: "level_max_db", label: "Max", min: 1, max: 12, step: 0.5, fmt: (v) => "±" + num(v) + " dB" },
+        { type: "range", key: "normalize_window_s", label: "Window", min: 10, max: 120, step: 5, fmt: (v) => v + " s" },
+        { type: "range", key: "normalize_max_db", label: "Max", min: 1, max: 12, step: 0.5, fmt: (v) => "±" + num(v) + " dB" },
+      ] },
+    { id: "parts", title: "Parts", on: "parts_on", sub: partSub, nav: true, open: () => curPart() && openFull("part"),
+      knob: { min: -12, max: 12, def: 0, step: 0.1, bipolar: true, get: () => (curPart() ? curPart().db : null), put: (v) => partSet({ db: v }), fmt: (v) => (v == null ? "—" : sign(v) + " dB") },
+      extras: [
+        { type: "range", label: "Rise", min: 0, max: 120, step: 0.5, get: () => (curPart() ? curPart().rise : 0), put: (v) => partRamp("rise", v), fmt: mmss },
+        { type: "range", label: "Fall", min: 0, max: 120, step: 0.5, get: () => (curPart() ? curPart().fall : 0), put: (v) => partRamp("fall", v), fmt: mmss },
+        { type: "button", label: "EQ", text: "FULL VIEW", fn: () => curPart() && openFull("part") },
       ] },
     { id: "lou", title: "Loudness", on: "loud_on", sub: () => (V ? "gain " + sign(curSeg().static_gain_db || 0) + " dB" : ""),
       knob: { key: "target_lufs", min: -20, max: -9, def: -14, step: 0.5, fmt: (v) => num(v) + " LUFS" },
@@ -119,7 +179,9 @@
     d.className = "mod";
     m.el = d;
     d.innerHTML =
-      `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span><button class="sw" aria-label="${m.title} on/off"></button></div>` +
+      `<div class="head"><span class="ttl"><span class="led"></span>${m.title}</span>` +
+      (m.nav ? `<span class="pnav"><button class="nb" data-d="-1" aria-label="Previous part">‹</button><span class="pn"></span><button class="nb" data-d="1" aria-label="Next part">›</button><button class="x" title="Remove the part (⌫)" aria-label="Remove the part">×</button></span>` : "") +
+      `<button class="sw" aria-label="${m.title} on/off"></button></div>` +
       `<canvas class="viz"></canvas>` +
       `<div class="knobrow"><svg class="knob" viewBox="0 0 64 64"><circle class="body" cx="32" cy="32" r="25"/><path class="arc"/><line class="ptr" x1="32" y1="20" x2="32" y2="10"/></svg>` +
       `<div><div class="val"></div><div class="sub"></div></div></div><div class="extras"></div>`;
@@ -127,18 +189,26 @@
     m.viz = d.querySelector(".viz"); m.val = d.querySelector(".val"); m.subEl = d.querySelector(".sub");
     m.arc = d.querySelector(".arc"); m.ptr = d.querySelector(".ptr");
     d.querySelector(".sw").onclick = () => set(m.on, !P[m.on]);
+    if (m.nav) {
+      m.pn = d.querySelector(".pn");
+      d.querySelectorAll(".nb").forEach((b) => (b.onclick = () => stepPart(+b.dataset.d)));
+      d.querySelector(".pnav .x").onclick = () => removePart();
+    }
+    if (m.open) { m.viz.classList.add("opens"); m.viz.onclick = m.open; }
     const k = d.querySelector(".knob"), kn = m.knob;
+    kn.read = () => (kn.get ? kn.get() : P[kn.key]);
+    kn.write = (v) => (kn.put ? kn.put(v) : set(kn.key, v));
     let y0 = null, v0 = 0;
-    k.onpointerdown = (e) => { y0 = e.clientY; v0 = P[kn.key]; k.setPointerCapture(e.pointerId); };
+    k.onpointerdown = (e) => { if (kn.read() == null) return; y0 = e.clientY; v0 = kn.read(); k.setPointerCapture(e.pointerId); };
     k.onpointermove = (e) => {
       if (y0 == null) return;
       let v = v0 + ((y0 - e.clientY) / (e.shiftKey ? 600 : 150)) * (kn.max - kn.min);
       if (kn.step) v = Math.round(v / kn.step) * kn.step;
-      set(kn.key, clamp(v, kn.min, kn.max));
+      kn.write(clamp(v, kn.min, kn.max));
     };
     k.onpointerup = k.onpointercancel = () => { y0 = null; };
-    k.ondblclick = () => set(kn.key, kn.def);
-    k.onwheel = (e) => { e.preventDefault(); set(kn.key, clamp(P[kn.key] - Math.sign(e.deltaY) * (kn.step || (kn.max - kn.min) / 100), kn.min, kn.max)); };
+    k.ondblclick = () => { if (kn.read() != null) kn.write(kn.def); };
+    k.onwheel = (e) => { e.preventDefault(); if (kn.read() == null) return; kn.write(clamp(kn.read() - Math.sign(e.deltaY) * (kn.step || (kn.max - kn.min) / 100), kn.min, kn.max)); };
     const ex = d.querySelector(".extras");
     m.extras.forEach((x) => {
       const row = document.createElement("div");
@@ -151,10 +221,15 @@
         row.innerHTML = `<span class="lab">${x.label}</span><button class="pill plat" aria-haspopup="true"></button>`;
         x.btn = row.querySelector("button");
         x.btn.onclick = () => platOpen(!platPop.classList.contains("open"), x.btn);
+      } else if (x.type === "button") {
+        row.innerHTML = `<span class="lab">${x.label}</span><button class="pill">${x.text}</button>`;
+        x.btn = row.querySelector("button");
+        x.btn.onclick = x.fn;
       } else {
         row.innerHTML = `<span class="lab">${x.label}</span><input type="range" min="${x.min}" max="${x.max}" step="${x.step}"><output></output>`;
         x.inp = row.querySelector("input"); x.out = row.querySelector("output");
-        x.inp.oninput = () => set(x.key, parseFloat(x.inp.value));
+        x.read = () => (x.get ? x.get() : P[x.key]);
+        x.inp.oninput = () => (x.put ? x.put(parseFloat(x.inp.value)) : set(x.key, parseFloat(x.inp.value)));
       }
       ex.appendChild(row);
     });
@@ -175,13 +250,17 @@
     if (!P) return;
     MODS.forEach((m) => {
       m.el.classList.toggle("off", !P[m.on]);
-      const kn = m.knob, f = (P[kn.key] - kn.min) / (kn.max - kn.min), ang = -135 + f * 270, r = 29;
+      const kn = m.knob, kv = kn.read(), f = ((kv ?? kn.def) - kn.min) / (kn.max - kn.min), ang = -135 + f * 270, r = 29;
       const pt = (a) => [32 + r * Math.sin((a * Math.PI) / 180), 32 - r * Math.cos((a * Math.PI) / 180)];
-      const [x0, y0] = pt(-135), [x1, y1] = pt(ang);
-      m.arc.setAttribute("d", f < 0.004 ? "" : `M${x0} ${y0} A${r} ${r} 0 ${f > 2 / 3 ? 1 : 0} 1 ${x1} ${y1}`);
+      // A bipolar knob draws its arc from the top, where it does nothing.
+      const a0 = kn.bipolar ? 0 : -135, lo = Math.min(a0, ang), hi = Math.max(a0, ang);
+      const [x0, y0] = pt(lo), [x1, y1] = pt(hi);
+      m.arc.setAttribute("d", hi - lo < 1.1 || kv == null ? "" : `M${x0} ${y0} A${r} ${r} 0 ${hi - lo > 180 ? 1 : 0} 1 ${x1} ${y1}`);
       m.ptr.setAttribute("transform", `rotate(${ang} 32 32)`);
-      m.val.textContent = kn.fmt(P[kn.key]);
+      m.el.classList.toggle("empty", kv == null);
+      m.val.textContent = kn.fmt(kv);
       m.subEl.textContent = m.sub();
+      if (m.pn) { const ps = partsByTime(), i = ps.indexOf(curPart()); m.pn.textContent = ps.length ? (i < 0 ? "–" : i + 1) + "/" + ps.length : "0"; }
       m.extras.forEach((x) => {
         if (x.type === "toggle") { x.btn.textContent = x.text || (P[x.key] ? "ON" : "OFF"); x.btn.classList.toggle("on", P[x.key]); }
         else if (x.type === "presets") {
@@ -190,7 +269,8 @@
           x.btn.textContent = (shown ? shown.name.toUpperCase() : "—") + " ▾";
           platBtns.forEach(({ b, pl }) => { b.classList.toggle("on", pl === shown); b.classList.toggle("fits", pl !== shown && platOn(pl)); });
         }
-        else { x.inp.value = P[x.key]; x.out.textContent = x.fmt(P[x.key]); }
+        else if (x.type === "button") { /* nothing to show */ }
+        else { const v = x.read(); x.inp.value = v; x.out.textContent = x.fmt(v); x.inp.disabled = !!x.get && !curPart(); }
       });
     });
     $("match").checked = P.match_ab;
@@ -208,7 +288,7 @@
       s.params[key] = value;
     } else N.params[key] = value;
     P = ctxParams();
-    renderMods(); renderSets(); renderCard();
+    renderMods(); renderSets(); renderCard(); renderFull();
     queue();
   }
   function queue() {
@@ -231,6 +311,7 @@
     P = ctxParams();
     staticLayer = null;
     renderMods(); renderSets(); renderCard(); renderStats();
+    if (fullMode === "set") { eqSel = -1; loadSpectra(); }
     queue();
   }
 
@@ -264,8 +345,12 @@
   const mean = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s += a[k]; return s / (j - i); };
   const maxAbs = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s = Math.max(s, Math.abs(a[k])); return s; };
   const maxOf = (a, i, j) => { let s = -1e9; for (let k = i; k < j; k++) s = Math.max(s, a[k]); return s; };
-  // Howls along the very top, set tabs below them, then the curves.
-  const TOP = 30, TAB0 = 10, TAB1 = 26;
+  // Howls along the very top, set tabs below them, then the curves, the parts strip and the time.
+  const TOP = 30, TAB0 = 10, TAB1 = 26, PH = 18;
+  // The parts strip: top and bottom, and the bottom of the curves above it.
+  const strip = (h) => { const b = h - 16; return { s0: b - PH, s1: b, yB: b - PH - 4 }; };
+  // The zoom keys sit over the top right corner. Set tabs stop short of them.
+  const KEYS_W = 70;
   const X = (t, w) => ((t - tv.t0) / span()) * w;
   const TICKS = [5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200];
 
@@ -275,7 +360,7 @@
     const g = c.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const ink = css("--ink"), dim = css("--dim"), line = css("--line"), acc = css("--acc"), panel = css("--panel"), mono = css("--mono");
-    const yB = h - 14, gh = yB - TOP, lBot = TOP + gh * 0.58, hB = gh * 0.34;
+    const { s0, s1, yB } = strip(h), gh = yB - TOP, lBot = TOP + gh * 0.58, hB = gh * 0.34;
     const yL = (v) => TOP + 2 + (1 - clamp((v + 30) / 22, 0, 1)) * (lBot - TOP - 4);
     g.font = "9px " + mono; g.fillStyle = dim; g.strokeStyle = line; g.lineWidth = 1;
     const step = TICKS.find((s) => (s / span()) * w >= 64) || 7200;
@@ -351,7 +436,8 @@
       if (x1 < 0 || x0 > w) return;
       g.strokeStyle = on ? ink : dim; g.lineWidth = on ? 1.5 : 1;
       [x0, x1].forEach((x) => { g.beginPath(); g.moveTo(Math.round(x) + 0.5, TAB0); g.lineTo(Math.round(x) + 0.5, yB); g.stroke(); });
-      const a = Math.max(x0, 0), b = Math.min(x1, w);
+      const a = Math.max(x0, 0), b = Math.min(x1, w - KEYS_W);
+      if (b - a < 2) return;
       g.fillStyle = on ? ink : line;
       g.beginPath(); g.roundRect(a, TAB0, Math.max(2, b - a), TAB1 - TAB0, 4); g.fill();
       g.save(); g.beginPath(); g.rect(a + 6, TAB0, Math.max(0, b - a - 12), TAB1 - TAB0); g.clip();
@@ -359,6 +445,47 @@
       g.fillText((setNo(s) + " " + (s.artist || "")).toUpperCase(), a + 6, TAB1 - 4.5);
       g.restore();
     });
+    // The parts: a strip of ramps. The selected one is lit, with handles on its corners and its full stretch shaded
+    // above. Where two parts play at once, the strip is hatched.
+    g.fillStyle = css("--bg"); g.beginPath(); g.roundRect(0, s0, w, PH, 4); g.fill();
+    const ps = partsByTime(), cur = curPart();
+    const corners = (x) => {
+      const r = Math.min(x.rise, Math.max(0, x.end - x.start - x.fall)), f = Math.min(x.fall, x.end - x.start);
+      return [[X(x.start, w), s1 - 1], [X(x.start + r, w), s0 + 1], [X(x.end - f, w), s0 + 1], [X(x.end, w), s1 - 1]];
+    };
+    const trap = (x) => { const c = corners(x); g.beginPath(); g.moveTo(...c[0]); c.slice(1).forEach((q) => g.lineTo(...q)); g.closePath(); };
+    if (cur) {
+      const c = corners(cur);
+      g.fillStyle = acc; g.globalAlpha = 0.07;
+      g.fillRect(c[1][0], TOP, Math.max(1, c[2][0] - c[1][0]), yB - TOP);
+      g.globalAlpha = 1;
+    }
+    ps.forEach((x) => {
+      if (X(x.end, w) < 0 || X(x.start, w) > w) return;
+      trap(x);
+      g.fillStyle = x === cur ? acc : line; g.fill();
+      if (x !== cur) { g.strokeStyle = dim; g.lineWidth = 0.75; g.stroke(); }
+    });
+    if (!hatch) {
+      const hc = document.createElement("canvas"); hc.width = hc.height = 6;
+      const hg = hc.getContext("2d"); hg.strokeStyle = ink; hg.lineWidth = 1.4;
+      hg.beginPath(); hg.moveTo(-1, 7); hg.lineTo(7, -1); hg.moveTo(5, 7); hg.lineTo(7, 5); hg.moveTo(-1, 1); hg.lineTo(1, -1); hg.stroke();
+      hatch = g.createPattern(hc, "repeat");
+    }
+    ps.forEach((x, i) => ps.slice(i + 1).forEach((y) => {
+      if (y.start >= x.end || y.end <= x.start) return;
+      g.save(); trap(x); g.clip(); trap(y); g.fillStyle = hatch; g.fill(); g.restore();
+    }));
+    g.font = "10px " + mono;
+    ps.forEach((x, i) => {
+      const c = corners(x), a = Math.max(c[1][0], 0) + 5, b = Math.min(c[2][0], w) - 5;
+      if (b - a < 12) return;
+      const label = (i + 1) + " · " + sign(x.db) + " dB" + ((x.eq || []).some((e) => e.on) ? " · EQ" : "");
+      g.save(); g.beginPath(); g.rect(a, s0, b - a, PH); g.clip();
+      g.fillStyle = x === cur ? panel : ink; g.fillText(label, a, s1 - 5);
+      g.restore();
+    });
+    if (cur) corners(cur).forEach(([x, y]) => { g.fillStyle = panel; g.strokeStyle = ink; g.lineWidth = 1.2; g.fillRect(x - 3, y - 3, 6, 6); g.strokeRect(x - 3, y - 3, 6, 6); });
     // Where the view is in the night, when zoomed in.
     if (span() < info.seconds - 0.5) {
       g.fillStyle = dim;
@@ -366,6 +493,7 @@
     }
     return c;
   }
+  let hatch = null;
   function drawTL() {
     const c = $("tl");
     const [g, w, h] = fit(c);
@@ -376,7 +504,7 @@
     const x = Math.round(X(st.pos_s, w)) + 0.5;
     if (x < -4 || x > w + 4) return;
     g.strokeStyle = css("--ink"); g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(x, TOP - 2); g.lineTo(x, h - 14); g.stroke();
+    g.beginPath(); g.moveTo(x, TOP - 2); g.lineTo(x, strip(h).s1); g.stroke();
     g.fillStyle = css("--ink"); g.beginPath(); g.moveTo(x - 4, TOP - 3); g.lineTo(x + 4, TOP - 3); g.lineTo(x, TOP + 3); g.fill();
   }
   const tl = $("tl");
@@ -389,11 +517,27 @@
   function hit(e) {
     if (!info || !V || !N) return { kind: "none" };
     const r = tl.getBoundingClientRect(), y = e.clientY - r.top, t = tAt(e), pad = pxT(5);
+    const { s0, s1, yB } = strip(r.height);
+    if (y >= s0 - 2 && y <= s1 + 2) {
+      // The selected part's corners first: the top ones are the ends of its ramps, the bottom ones its ends.
+      const x = curPart();
+      if (x) {
+        const top = y < (s0 + s1) / 2;
+        const rEnd = x.start + Math.min(x.rise, x.end - x.start), fStart = x.end - Math.min(x.fall, x.end - x.start);
+        const cands = top ? [["rise", rEnd], ["fall", fStart]] : [["pstart", x.start], ["pend", x.end]];
+        const near = cands.map(([k, v]) => [k, Math.abs(t - v)]).filter(([, d]) => d <= pad).sort((a, b) => a[1] - b[1])[0];
+        if (near) return { kind: "phandle", part: x, side: near[0] };
+      }
+      const on = [x, ...partsByTime()].filter(Boolean).find((p) => t >= p.start && t <= p.end);
+      if (on) return { kind: "part", part: on };
+      return { kind: "strip" };
+    }
+    if (y > yB && y < s0 - 2) return { kind: "scrub" };
     if (y < 9) {
       const hw = (V.howls || []).find((x) => t >= x.start - pad && t <= x.end + pad);
       if (hw) return { kind: "howl", howl: hw };
     }
-    if (y >= TAB0 - 1 && y <= r.height - 14) {
+    if (y >= TAB0 - 1 && y <= yB) {
       for (const s of setsByPrio()) {
         if (Math.abs(t - s.start) <= pad) return { kind: "edge", set: s, side: "start" };
         if (Math.abs(t - s.end) <= pad) return { kind: "edge", set: s, side: "end" };
@@ -409,6 +553,7 @@
   function snap(t, self) {
     const c = [st.pos_s, 0, info.seconds];
     N.sets.forEach((s) => { if (s !== self) c.push(s.start, s.end); });
+    (N.parts || []).forEach((p) => { if (p !== self) c.push(p.start, p.end); });
     let best = t, bd = pxT(6);
     c.forEach((v) => { const d = Math.abs(v - t); if (d < bd) { bd = d; best = v; } });
     return best;
@@ -430,12 +575,30 @@
     queue();
   }
   let drag = null;
+  // A part's corners: its ends move with the ramps kept, the ramps' ends change how long they are.
+  function movePart(x, side, t) {
+    const len = x.end - x.start;
+    if (side === "pstart") x.start = clamp(t, 0, x.end - x.rise - x.fall - 1);
+    else if (side === "pend") x.end = clamp(t, x.start + x.rise + x.fall + 1, info.seconds);
+    else if (side === "rise") x.rise = clamp(t - x.start, 0, Math.max(0, len - x.fall));
+    else if (side === "fall") x.fall = clamp(x.end - t, 0, Math.max(0, len - x.rise));
+    staticLayer = null;
+    renderMods();
+    queue();
+  }
   tl.onpointerdown = (e) => {
     const hh = hit(e);
     if (hh.kind === "none") return;
     if (hh.kind === "howl") return toggleHowl(hh.howl);
     if (hh.kind === "tab") return select(hh.set.id);
     tl.setPointerCapture(e.pointerId);
+    if (hh.kind === "phandle") { drag = hh; return; }
+    if (hh.kind === "part") {
+      if (selPart !== hh.part.id) selectPart(hh.part.id);
+      drag = { kind: "pmove", part: hh.part, t0: tAt(e), start: hh.part.start, end: hh.part.end };
+      return;
+    }
+    if (hh.kind === "strip") { drag = { kind: "pnew", t0: snap(tAt(e), null), part: null }; return; }
     if (hh.kind === "edge") {
       if (sel !== hh.set.id) select(hh.set.id);
       drag = hh;
@@ -447,13 +610,41 @@
   tl.onpointermove = (e) => {
     if (!drag) {
       const k = hit(e).kind;
-      tl.style.cursor = k === "edge" ? "ew-resize" : k === "howl" || k === "tab" ? "pointer" : "crosshair";
+      tl.style.cursor = k === "edge" || k === "phandle" ? "ew-resize" : k === "howl" || k === "tab" ? "pointer" : k === "part" ? "grab" : "crosshair";
       return;
     }
-    if (drag.kind === "scrub") seekTo(tAt(e));
-    else moveEdge(drag.set, drag.side, e.altKey ? tAt(e) : snap(tAt(e), drag.set));
+    const t = tAt(e);
+    if (drag.kind === "scrub") seekTo(t);
+    else if (drag.kind === "phandle") movePart(drag.part, drag.side, e.altKey ? t : snap(t, drag.part));
+    else if (drag.kind === "pmove") {
+      const len = drag.end - drag.start;
+      let s0 = clamp(drag.start + t - drag.t0, 0, info.seconds - len);
+      // The edge nearer a snap point snaps, the other follows.
+      if (!e.altKey) { const a = snap(s0, drag.part), b = snap(s0 + len, drag.part); if (a !== s0) s0 = a; else if (b !== s0 + len) s0 = b - len; }
+      drag.part.start = s0; drag.part.end = s0 + len;
+      staticLayer = null; renderMods(); queue();
+    } else if (drag.kind === "pnew") {
+      const t1 = e.altKey ? t : snap(t, drag.part);
+      if (!drag.part && Math.abs(t - drag.t0) < pxT(4)) return;
+      const a = clamp(Math.min(drag.t0, t1), 0, info.seconds), b = clamp(Math.max(drag.t0, t1), 0, info.seconds);
+      if (!drag.part) {
+        N.parts = N.parts || [];
+        const id = N.parts.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+        drag.part = { id, start: a, end: b, rise: 0, fall: 0, db: 0, eq: [] };
+        N.parts.push(drag.part);
+        selPart = id;
+      }
+      const r = Math.min(10, (b - a) / 4);
+      Object.assign(drag.part, { start: a, end: b, rise: r, fall: r });
+      staticLayer = null; renderMods(); queue();
+    }
+    else moveEdge(drag.set, drag.side, e.altKey ? t : snap(t, drag.set));
   };
-  tl.onpointerup = tl.onpointercancel = () => { drag = null; };
+  tl.onpointerup = tl.onpointercancel = () => {
+    // A click in the empty strip, without dragging out a part, leaves the part selection.
+    if (drag && drag.kind === "pnew" && !drag.part) selectPart(null);
+    drag = null;
+  };
   tl.addEventListener("wheel", (e) => {
     if (!info) return;
     e.preventDefault();
@@ -637,29 +828,28 @@
         g.fillStyle = ink; g.font = "12px " + css("--mono");
         g.fillText(sign(before) + " → " + sign(after) + " dB", xr + bw + 14, 34);
       } else if (m.id === "lev") {
-        const span = 60, mx = P.level_max_db, mid = h / 2;
+        const span = 60, mx = P.normalize_max_db, mid = h / 2;
         g.strokeStyle = line; g.beginPath(); g.moveTo(0, mid + 0.5); g.lineTo(w, mid + 0.5); g.stroke();
         g.strokeStyle = acc; g.lineWidth = 1.5; g.beginPath();
         for (let i = -span; i <= span; i++) {
-          const v = V.level_gain[clamp(bi + i, 0, V.level_gain.length - 1)] || 0;
+          const v = V.normalize_gain[clamp(bi + i, 0, V.normalize_gain.length - 1)] || 0;
           const x = ((i + span) / (2 * span)) * w, y = mid - (v / mx) * (mid - 4);
           i === -span ? g.moveTo(x, y) : g.lineTo(x, y);
         }
         g.stroke();
         g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(w / 2 + 0.5, 2); g.lineTo(w / 2 + 0.5, h - 2); g.stroke();
         g.fillStyle = dim; g.fillText("±5 MIN", 2, 10);
-        g.fillStyle = ink; g.fillText(sign(V.level_gain[bi] || 0) + " dB NOW", w / 2 + 6, 10);
-      } else if (m.id === "rum") {
-        const fx = (f) => (Math.log(f / 5) / Math.log(200 / 5)) * w;
-        g.strokeStyle = line; g.beginPath(); g.moveTo(0, 8.5); g.lineTo(w, 8.5); g.stroke();
-        g.strokeStyle = acc; g.lineWidth = 1.5; g.beginPath();
-        for (let x = 0; x <= w; x += 2) {
-          const f = 5 * Math.pow(40, x / w), dB = -10 * Math.log10(1 + Math.pow(P.rumble_hz / f, 8));
-          const y = 8 + (clamp(-dB, 0, 36) / 36) * (h - 12);
-          x ? g.lineTo(x, y) : g.moveTo(x, y);
+        g.fillStyle = ink; g.fillText(sign(V.normalize_gain[bi] || 0) + " dB NOW", w / 2 + 6, 10);
+      } else if (m.id === "eq") {
+        miniCurve(g, w, h, (P.eq || []).map((b) => EQ.scaled(b, P.eq_amount)), P.eq || []);
+      } else if (m.id === "parts") {
+        const x = curPart();
+        miniCurve(g, w, h, x ? x.eq || [] : [], x ? x.eq || [] : []);
+        // How far the part has faded in where the playhead is.
+        if (x) {
+          const e = EQ.envAt(x, st.pos_s);
+          g.fillStyle = e > 0 ? acc : line; g.fillRect(0, h - 3, w * e, 3);
         }
-        g.stroke();
-        g.fillStyle = dim; [10, 20, 50, 100].forEach((f) => g.fillText(String(f), fx(f) - 6, h - 1));
       } else if (m.id === "lou") {
         const x = (v) => clamp((v + 24) / 16, 0, 1) * (w - 4) + 2, y = 14, bh = 14;
         g.strokeStyle = line; g.strokeRect(2.5, y + 0.5, w - 5, bh);
@@ -673,6 +863,306 @@
       }
     });
   }
+
+  // ---------- EQ: the curve, and the full view to edit it ----------
+  // The same analog shapes as core/src/eq.rs, which the filters are matched to. A cut's dB is its slope's.
+  const EQ = {
+    mag2: (c, w) => { const re = c[2] - c[0] * w * w, im = c[1] * w; return re * re + im * im; },
+    proto(b) {
+      const q = clamp(b.q || 0.71, 0.05, 40), a = Math.pow(10, (b.db || 0) / 40), sa = Math.sqrt(a);
+      if (b.shape === "bell") return [[[1, a / q, 1], [1, 1 / (a * q), 1]]];
+      if (b.shape === "lowshelf") return [[[a, (a * sa) / q, a * a], [a, sa / q, 1]]];
+      if (b.shape === "highshelf") return [[[a * a, (a * sa) / q, a], [1, sa / q, a]]];
+      const n = Math.max(1, Math.floor(clamp(b.slope || 24, 6, 48) / 6)), hp = b.shape === "lowcut", out = [];
+      for (let k = 0; k < Math.floor(n / 2); k++) {
+        const qk = 1 / (2 * Math.sin(((2 * k + 1) * Math.PI) / (2 * n)));
+        out.push([hp ? [1, 0, 0] : [0, 0, 1], [1, 1 / qk, 1]]);
+      }
+      if (n % 2) out.push([hp ? [0, 1, 0] : [0, 0, 1], [0, 1, 1]]);
+      return out;
+    },
+    db(b, f) {
+      if (!b.on) return 0;
+      const w = f / b.hz;
+      return EQ.proto(b).reduce((s, [n, d]) => s + 10 * Math.log10(Math.max(1e-30, EQ.mag2(n, w) / EQ.mag2(d, w))), 0);
+    },
+    total: (bands, f) => bands.reduce((s, b) => s + EQ.db(b, f), 0),
+    // A band at strength e: gain scaled, a cut moved in from the edge of the spectrum.
+    scaled(b, e) {
+      e = Math.max(0, e);
+      if (b.shape === "lowcut") return { ...b, hz: Math.exp(Math.log(10) + Math.min(1, e) * (Math.log(Math.max(10, b.hz)) - Math.log(10))) };
+      if (b.shape === "highcut") return { ...b, hz: Math.exp(Math.log(30000) + Math.min(1, e) * (Math.log(Math.min(30000, b.hz)) - Math.log(30000))) };
+      return { ...b, db: (b.db || 0) * e };
+    },
+    // How far a part has faded in at t seconds.
+    envAt(x, t) {
+      const len = Math.max(0, x.end - x.start);
+      let r = Math.max(0, x.rise), f = Math.max(0, x.fall);
+      if (r + f > len && r + f > 0) { r *= len / (r + f); f *= len / (r + f); }
+      if (t <= x.start || t >= x.end) return 0;
+      const s = (v) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(v, 0, 1));
+      return Math.min(r > 0 ? s((t - x.start) / r) : 1, f > 0 ? s((x.end - t) / f) : 1);
+    },
+    nodeDb: (b) => (b.shape === "bell" ? b.db : b.shape.endsWith("shelf") ? b.db / 2 : 0),
+  };
+  const FREQS = Array.from({ length: 241 }, (_, k) => 20 * Math.pow(2, k / 24));
+  const lf = (f) => Math.log10(f / 20) / 3;
+
+  // The small curve in the EQ and Parts modules. It opens the full view.
+  function miniCurve(g, w, h, applied, nodes) {
+    const ink = css("--ink"), line = css("--line"), acc = css("--acc"), panel = css("--panel");
+    const x = (f) => 3 + (w - 6) * lf(f), y = (d) => h / 2 - (d / 12) * (h / 2 - 4);
+    g.strokeStyle = line; g.lineWidth = 1; g.setLineDash([2, 2]);
+    g.beginPath(); g.moveTo(0, h / 2 + 0.5); g.lineTo(w, h / 2 + 0.5); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = acc; g.lineWidth = 1.8; g.beginPath();
+    FREQS.forEach((f, i) => { const yy = clamp(y(EQ.total(applied, f)), 1, h - 1); i ? g.lineTo(x(f), yy) : g.moveTo(x(f), yy); });
+    g.stroke();
+    nodes.forEach((b) => {
+      g.globalAlpha = b.on ? 1 : 0.35;
+      g.fillStyle = panel; g.strokeStyle = ink; g.lineWidth = 1.2;
+      g.beginPath(); g.arc(x(b.hz), clamp(y(EQ.nodeDb(b)), 3, h - 3), 3, 0, 7); g.fill(); g.stroke();
+    });
+    g.globalAlpha = 1;
+  }
+
+  // The full view covers the timeline and the tray, and leaves the transport free, so you can listen while you
+  // edit. It edits the EQ of the settings being edited ("set"), or the selected part's ("part").
+  let fullMode = null, eqSel = -1, eqDrag = null, eqPending = null, eqGhost = null, spec = null, specRef = null;
+  const full = document.createElement("div");
+  full.className = "full";
+  full.innerHTML =
+    `<div class="fhead"><span class="ttl"><span class="led"></span><span id="fTtl"></span></span>` +
+    `<span class="pnav" id="fNav"><button class="nb" data-d="-1" aria-label="Previous part">‹</button><span class="pn" id="fPn"></span><button class="nb" data-d="1" aria-label="Next part">›</button></span>` +
+    `<span class="finfo" id="fInfo"></span><span class="ovl" id="fOvl"></span><span class="fsp"></span>` +
+    `<button class="k" id="fClose" title="Close (Esc)" aria-label="Close">×</button></div>` +
+    `<div class="fbody" id="fBody"><svg id="eqsvg"></svg><div class="bp" id="bp"></div></div>`;
+  $("work").appendChild(full);
+  const eqsvg = $("eqsvg"), bp = $("bp"), fBody = $("fBody");
+  $("fClose").onclick = () => closeFull();
+  full.querySelectorAll("#fNav .nb").forEach((b) => (b.onclick = () => stepPart(+b.dataset.d)));
+
+  function openFull(mode) {
+    if (!info) return;
+    fullMode = mode; eqSel = -1; eqGhost = null;
+    app.classList.add("fullon");
+    loadSpectra();
+    renderFull();
+  }
+  function closeFull() { fullMode = null; app.classList.remove("fullon"); bp.style.display = "none"; }
+  // The set or night the bands play in, for the reference spectrum.
+  function around(t) { const s = setAt(t); return s ? [s.start, s.end] : [0, info.seconds]; }
+  async function loadSpectra() {
+    if (!fullMode) return;
+    const x = curPart(), s = selSet();
+    const [a, b] = fullMode === "part" && x ? [x.start, x.end] : s ? [s.start, s.end] : [0, info.seconds];
+    const ref = fullMode === "part" && x ? around((x.start + x.end) / 2) : null;
+    try {
+      spec = await invoke("spectrum", { start: a, end: b });
+      specRef = ref ? await invoke("spectrum", { start: ref[0], end: ref[1] }) : null;
+    } catch (e) { spec = specRef = null; }
+    renderFull();
+  }
+  const bandsNow = () => (fullMode === "part" ? (curPart() ? curPart().eq || [] : []) : P ? P.eq || [] : []);
+  // Every change makes a new list, so a set gets its own settings the first time its EQ changes.
+  function writeBands(list) {
+    if (fullMode === "part") partSet({ eq: list });
+    else set("eq", list);
+    renderFull();
+  }
+  const edit = (fn) => { const list = bandsNow().map((b) => ({ ...b })); fn(list); writeBands(list); };
+
+  // Geometry of the editor, from its size on screen.
+  let G = null;
+  function geom() {
+    const r = eqsvg.getBoundingClientRect(), W = Math.max(200, r.width), H = Math.max(120, r.height);
+    const X0 = 44, X1 = W - 16, Y0 = 14, Y1 = H - 24, R = 12;
+    return {
+      W, H, X0, X1, Y0, Y1, YM: (Y0 + Y1) / 2,
+      fx: (f) => X0 + (X1 - X0) * lf(f),
+      xf: (x) => 20 * Math.pow(1000, clamp((x - X0) / (X1 - X0), 0, 1)),
+      dy: (d) => (Y0 + Y1) / 2 - (d * (Y1 - Y0)) / (2 * R),
+      yd: (y) => (((Y0 + Y1) / 2 - y) * 2 * R) / (Y1 - Y0),
+      R,
+    };
+  }
+  const LOW = 40, HIGH = 15000;
+  const shapeAt = (f) => (f < LOW ? "lowshelf" : f > HIGH ? "highshelf" : "bell");
+  const clampDb = (v) => clamp(v, -12, 12);
+
+  function renderFull() {
+    if (!fullMode) return;
+    const x = curPart();
+    if (fullMode === "part" && !x) { closeFull(); return; }
+    $("fTtl").textContent = fullMode === "part" ? "Part" : selSet() ? "EQ · Set " + setNo(selSet()) : "EQ";
+    $("fNav").style.display = fullMode === "part" ? "" : "none";
+    if (fullMode === "part") {
+      const ps = partsByTime(), o = overlaps(x);
+      $("fPn").textContent = ps.indexOf(x) + 1 + "/" + ps.length;
+      $("fInfo").textContent = clock(x.start) + " – " + clock(x.end) + " · " + sign(x.db) + " dB";
+      $("fOvl").innerHTML = o.length ? `<span>OVERLAPS ${o.map(partNo).join(", ")}</span>` : "";
+    } else {
+      $("fInfo").textContent = P.eq_amount !== 1 ? "at " + pct(P.eq_amount) : "";
+      $("fOvl").innerHTML = "";
+    }
+    G = geom();
+    const { W, H, X0, X1, Y0, Y1, YM, fx, dy } = G, list = bandsNow();
+    eqsvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    let s = "";
+    for (const f of [20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 20000]) {
+      const major = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].includes(f);
+      s += `<line class="${major ? "gM" : "gm"}" x1="${fx(f)}" y1="${Y0}" x2="${fx(f)}" y2="${Y1}"/>`;
+      if (major) s += `<text class="gl" x="${fx(f)}" y="${Y1 + 15}" text-anchor="middle">${f >= 1000 ? f / 1000 + "k" : f}</text>`;
+    }
+    for (const d of [-12, -6, 0, 6, 12]) {
+      s += `<line class="${d ? "gm" : "g0"}" x1="${X0}" y1="${dy(d)}" x2="${X1}" y2="${dy(d)}"/>`;
+      s += `<text class="gl" x="${X0 - 8}" y="${dy(d) + 3}" text-anchor="end">${d > 0 ? "+" + d : d}</text>`;
+    }
+    // The spectrum: what is in the part or set. For a part, the set around it is the dashed line.
+    if (spec) {
+      const sm = (a) => a.map((_, i) => { let p = 0, n = 0; for (let k = Math.max(0, i - 2); k <= Math.min(a.length - 1, i + 2); k++) { p += Math.pow(10, a[k] / 10); n++; } return 10 * Math.log10(p / n); });
+      const a = sm(spec), r = specRef ? sm(specRef) : null, top = Math.max(...a, ...(r || [-200]));
+      const sy = (v) => Y0 + (Y1 - Y0) * 0.12 + clamp((top - v) / 66, 0, 1) * (Y1 - Y0) * 0.88;
+      s += `<path class="spec" d="M${fx(20)} ${Y1}` + a.map((v, i) => `L${fx(FREQS[i]).toFixed(1)} ${sy(v).toFixed(1)}`).join("") + `L${fx(20000)} ${Y1}Z"/>`;
+      if (r) s += `<path class="sref" d="` + r.map((v, i) => `${i ? "L" : "M"}${fx(FREQS[i]).toFixed(1)} ${sy(v).toFixed(1)}`).join("") + `"/>`;
+    }
+    const path = (fn) => FREQS.map((f, i) => `${i ? "L" : "M"}${fx(f).toFixed(1)} ${clamp(dy(fn(f)), Y0 - 4, Y1 + 4).toFixed(1)}`).join("");
+    const selB = list[eqSel];
+    if (selB) s += `<path class="bfill" d="${path((f) => EQ.db(selB, f))}L${fx(20000)} ${YM}L${fx(20)} ${YM}Z"/>`;
+    if (eqGhost) s += `<path class="ghost" d="${path((f) => EQ.total([...list, eqGhost], f))}"/>`;
+    if (fullMode === "set" && P.eq_amount !== 1 && P.eq_on) s += `<path class="applied" d="${path((f) => EQ.total(list.map((b) => EQ.scaled(b, P.eq_amount)), f))}"/>`;
+    s += `<path class="curve" d="${path((f) => EQ.total(list, f))}"/>`;
+    list.forEach((b, i) => {
+      const on = i === eqSel, cx = fx(b.hz), cy = dy(EQ.nodeDb(b));
+      s += `<g class="node${on ? " on" : ""}${b.on ? "" : " byp"}"><circle cx="${cx}" cy="${cy}" r="${on ? 9 : 8}"/><text x="${cx}" y="${cy + 3.5}" text-anchor="middle">${i + 1}</text></g>`;
+    });
+    if (eqGhost) s += `<circle class="gnode" cx="${fx(eqGhost.hz)}" cy="${dy(EQ.nodeDb(eqGhost))}" r="7"/>`;
+    eqsvg.innerHTML = s;
+    bandPanel();
+  }
+
+  // The selected band's shape and values, next to it.
+  function bandPanel() {
+    const b = bandsNow()[eqSel];
+    if (!b || eqDrag) { bp.style.display = "none"; return; }
+    const kind = b.shape.endsWith("cut") ? "cut" : b.shape.endsWith("shelf") ? "shelf" : "bell", low = b.hz < 1000;
+    const fq = (f) => (f >= 1000 ? num(f / 1000, f >= 10000 ? 1 : 2) + " kHz" : Math.round(f) + " Hz");
+    bp.innerHTML =
+      `<div class="mini">${["cut", "shelf", "bell"].map((k) => `<button data-k="${k}" class="${k === kind ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div>` +
+      `<span class="v"><small>FREQ</small>${fq(b.hz)}</span>` +
+      `<span class="v"><small>GAIN</small>${kind === "cut" ? "—" : sign(b.db) + " dB"}</span>` +
+      `<span class="v"><small>${kind === "cut" ? "SLOPE" : "Q"}</small>${kind === "cut" ? b.slope + " dB/oct" : num(b.q, 2)}</span>` +
+      `<button class="pill${b.on ? "" : " on"}" data-act="byp" title="Alt-click the node">${b.on ? "ON" : "OFF"}</button>` +
+      `<button class="x" data-act="del" title="Delete (⌫)" aria-label="Delete the band">×</button>`;
+    bp.style.display = "flex";
+    const { fx, dy } = G, w = bp.offsetWidth, h = bp.offsetHeight, H = fBody.clientHeight, W = fBody.clientWidth;
+    const nx = fx(b.hz), ny = dy(EQ.nodeDb(b));
+    bp.style.left = clamp(nx - w / 2, 6, W - w - 6) + "px";
+    bp.style.top = (ny + 18 + h < H - 4 ? ny + 18 : ny - 18 - h) + "px";
+    bp.querySelectorAll("[data-k]").forEach((el) => (el.onclick = () => edit((l) => {
+      const c = l[eqSel], k = el.dataset.k;
+      c.shape = k === "bell" ? "bell" : (low ? "low" : "high") + k;
+      if (k === "shelf" && !c.db) c.db = low ? -3 : 2;
+      if (k === "bell" && !c.q) c.q = 1;
+    })));
+    bp.querySelector('[data-act="byp"]').onclick = () => edit((l) => { l[eqSel].on = !l[eqSel].on; });
+    bp.querySelector('[data-act="del"]').onclick = delBand;
+  }
+  function delBand() {
+    if (!bandsNow()[eqSel]) return;
+    const i = eqSel;
+    eqSel = -1;
+    edit((l) => l.splice(i, 1));
+  }
+
+  const toLocal = (e) => { const r = eqsvg.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const hitBand = (p) => { const { fx, dy } = G; return bandsNow().findIndex((b) => Math.hypot(fx(b.hz) - p.x, dy(EQ.nodeDb(b)) - p.y) < 12); };
+  function newBand(p, shape) {
+    const f = G.xf(p.x), sh = shape || shapeAt(f), d = clampDb(G.yd(p.y));
+    return { shape: sh, hz: f, db: sh === "bell" ? d : sh.endsWith("shelf") ? clampDb(d * 2) : 0, q: sh === "bell" ? 1 : 0.71, slope: 24, on: true };
+  }
+  eqsvg.addEventListener("pointerdown", (e) => {
+    if (!G) return;
+    const p = toLocal(e), i = hitBand(p);
+    if (i >= 0) {
+      if (e.altKey) { eqSel = i; edit((l) => { l[i].on = !l[i].on; }); return; }
+      const b = bandsNow()[i];
+      eqSel = i; eqGhost = null;
+      eqDrag = { px: p.x, py: p.y, x0: G.fx(b.hz), y0: G.dy(EQ.nodeDb(b)) };
+    } else eqPending = p;
+    eqsvg.setPointerCapture(e.pointerId);
+    renderFull();
+  });
+  eqsvg.addEventListener("pointermove", (e) => {
+    if (!G) return;
+    const p = toLocal(e);
+    // Dragging on an empty spot makes a band there and goes on dragging it.
+    if (eqPending && Math.hypot(p.x - eqPending.x, p.y - eqPending.y) > 3) {
+      const nb = newBand(eqPending);
+      eqDrag = { px: eqPending.x, py: eqPending.y, x0: G.fx(nb.hz), y0: G.dy(EQ.nodeDb(nb)) };
+      eqPending = null; eqGhost = null;
+      const list = bandsNow().map((b) => ({ ...b }));
+      list.push(nb); eqSel = list.length - 1;
+      writeBands(list);
+    }
+    if (eqDrag) {
+      const k = e.shiftKey ? 0.2 : 1, nx = eqDrag.x0 + (p.x - eqDrag.px) * k, ny = eqDrag.y0 + (p.y - eqDrag.py) * k;
+      edit((l) => {
+        const b = l[eqSel];
+        b.hz = clamp(G.xf(nx), 20, 20000);
+        if (b.shape === "bell") b.db = clampDb(G.yd(ny));
+        else if (b.shape.endsWith("shelf")) b.db = clampDb(G.yd(ny) * 2);
+      });
+      return;
+    }
+    if (eqPending) return;
+    // Hovering an empty spot shows what a click and drag there would make.
+    eqGhost = hitBand(p) >= 0 || p.x < G.X0 || p.x > G.X1 ? null : newBand(p);
+    renderFull();
+  });
+  eqsvg.addEventListener("pointerup", () => {
+    if (eqPending) { eqSel = -1; eqPending = null; }
+    eqDrag = null;
+    renderFull();
+  });
+  eqsvg.addEventListener("pointerleave", () => { if (!eqDrag) { eqGhost = null; renderFull(); } });
+  eqsvg.addEventListener("dblclick", (e) => {
+    if (!G) return;
+    const p = toLocal(e), i = hitBand(p);
+    if (i >= 0) {
+      // On a shelf or cut: swap one for the other. On a bell: back to 0 dB.
+      const swap = { lowshelf: "lowcut", lowcut: "lowshelf", highshelf: "highcut", highcut: "highshelf" };
+      eqSel = i;
+      edit((l) => {
+        const b = l[i];
+        if (swap[b.shape]) { b.shape = swap[b.shape]; if (b.shape.endsWith("shelf") && !b.db) b.db = b.shape === "lowshelf" ? -3 : 2; }
+        else b.db = 0;
+      });
+    } else {
+      // Below 40 Hz and above 15 kHz a double-click makes a cut, elsewhere a bell at 0 dB.
+      const f = G.xf(p.x), nb = newBand(p, f < LOW ? "lowcut" : f > HIGH ? "highcut" : "bell");
+      if (nb.shape === "bell") nb.db = 0;
+      const list = bandsNow().map((b) => ({ ...b }));
+      list.push(nb); eqSel = list.length - 1; eqGhost = null;
+      writeBands(list);
+    }
+  });
+  eqsvg.addEventListener("wheel", (e) => {
+    const b = bandsNow()[eqSel];
+    if (!b) return;
+    e.preventDefault();
+    const up = e.deltaY < 0;
+    edit((l) => {
+      const c = l[eqSel];
+      if (c.shape.endsWith("cut")) {
+        const S = [6, 12, 18, 24, 36, 48], i = Math.max(0, S.indexOf(c.slope));
+        c.slope = S[clamp(i + (up ? 1 : -1), 0, S.length - 1)];
+      } else {
+        const k = e.shiftKey ? 1.02 : 1.1;
+        c.q = clamp((c.q || 1) * (up ? k : 1 / k), 0.1, 18);
+      }
+    });
+  }, { passive: false });
+  window.addEventListener("resize", () => renderFull());
 
   // ---------- status, transport, A/B ----------
   // The numbers are for the part being heard: the selected set, the set under the playhead, or the night.
@@ -714,8 +1204,14 @@
   $("abB").onclick = () => setListen(true);
   $("match").onchange = () => set("match_ab", $("match").checked);
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { popOpen(false); platOpen(false); }
+    if (e.key === "Escape") { popOpen(false); platOpen(false); closeFull(); }
     if (!info || e.metaKey || e.ctrlKey) return;
+    if (e.key === "Backspace" || e.key === "Delete") {
+      if (e.target.closest && e.target.closest("input")) return;
+      e.preventDefault();
+      if (fullMode) delBand(); else removePart();
+      return;
+    }
     if (e.code === "Space") { e.preventDefault(); play(!st.playing); }
     else if (e.key === "a" || e.key === "A") setListen(false);
     else if (e.key === "b" || e.key === "B") setListen(true);
@@ -732,6 +1228,9 @@
     else if (e.key === "]" && selSet()) seekTo(Math.max(selSet().start, selSet().end - 10));
   });
   window.addEventListener("resize", () => { staticLayer = null; });
+  $("zOut").onclick = () => zoomBy(2);
+  $("zAll").onclick = () => info && setView(0, info.seconds);
+  $("zIn").onclick = () => zoomBy(0.5);
 
   // ---------- open, export, messages ----------
   let toastTimer = null;
@@ -742,7 +1241,8 @@
     if (!sticky) toastTimer = setTimeout(() => t.classList.remove("show"), 5000);
   }
   function openPaths(paths) {
-    info = null; V = null; P = null; N = null; NV = null; sel = null; shownError = null;
+    closeFull();
+    info = null; V = null; P = null; N = null; NV = null; sel = null; selPart = null; shownError = null;
     app.classList.add("busy", "empty");
     $("dropText").textContent = "Reading audio";
     $("dropSub").textContent = paths.length > 1 ? paths.length + " files" : paths[0].split("/").pop();
@@ -834,7 +1334,8 @@
     else { $("dropText").textContent = stage; $("progBar").style.width = frac * 100 + "%"; }
   });
   listen("ready", (e) => {
-    info = e.payload; N = info.night; NV = info.nview; V = NV.view; env = info.env || []; sel = null; P = ctxParams();
+    info = e.payload; N = info.night; NV = info.nview; V = NV.view; env = info.env || []; sel = null; selPart = null; P = ctxParams();
+    N.parts = N.parts || [];
     listenB = true; staticLayer = null; tv = { t0: 0, t1: info.seconds };
     st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
     app.classList.remove("busy", "empty");

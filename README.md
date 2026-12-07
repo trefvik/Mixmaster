@@ -10,9 +10,10 @@ The icon is a stand mixer. The two beaters are two records being blended.
 
 - **Clicks:** repairs short clicks from vinyl damage by filling them in from the audio around them. Each click is judged against the audio around it, so the sharp start of a hi-hat does not count as damage. LISTEN plays only what is removed.
 - **Feedback:** finds howls, where the sound from the speakers into the stylus takes off and sings at one pitch, and cuts each one with narrow notches that follow its pitch, in both channels and only while it lasts. Each howl is marked on the timeline and can be switched off on its own. LISTEN plays only what is removed.
-- **Rumble:** cuts the very lowest end below a chosen frequency.
 - **Balance:** corrects differences in level and phase between the left and right channel, per period and per frequency. Made for skewed balance from stylus and cartridge, and for larger faults in one channel.
-- **Level:** evens out differences in loudness from track to track, by an adjustable amount.
+- **EQ:** an equaliser for the whole mix, or for one set. Bells, shelves and cuts from 6 to 48 dB per octave, drawn over the spectrum of the recording. It starts with a low cut at 20 Hz, which takes the place of the old Rumble module. The knob sets how much of the curve is used.
+- **Normalize:** evens out differences in loudness from track to track, by an adjustable amount.
+- **Parts:** a stretch of the recording, often one track, with its own gain and its own EQ. Each part fades in and out over ramps of its own length, so it follows a mix from one record into the next. Parts may overlap; where they do, both apply.
 - **Loudness:** lifts the whole mix to a target in LUFS, with a limiter and a ceiling in dBTP. The FOR dropdown sets both for a platform: −14 LUFS for SoundCloud (the default), Mixcloud, YouTube, Spotify, Tidal and Amazon, −15 for Deezer and −16 for Apple Music, all at −1 dBTP. Only Spotify publishes its number; the others are the levels mastering guides measure, and SoundCloud and Mixcloud get −14 since it is safe whether they turn mixes down or not.
 - **A/B:** switch between original and processed at matched loudness.
 - **Nights and sets:** open all the files a recorder split the night into, and they are joined into one timeline without a gap. Mark each DJ's set, give the night its date, promoter and location and each set its artist, and export one file per set. Each set fades in and out, is measured and lifted to the loudness target on its own, and either follows the night's settings or has its own.
@@ -26,7 +27,9 @@ One serial chain, the same in playback and export. The analysis reads the record
 
 ![The signal path](design/signal-path.svg)
 
-The order is fixed. Clicks and feedback are found in the original recording, so they are repaired first, while the audio still matches what was measured, and before the limiter, which they would otherwise drive. The limiter is last, since it is the only step that reacts to level. Rumble, Balance, Level and Loudness are plain gains per frequency and over time, so their order makes no difference.
+The order is fixed. Clicks and feedback are found in the original recording, so they are repaired first, while the audio still matches what was measured, and before the limiter, which they would otherwise drive. The limiter is last, since it is the only step that reacts to level. Balance, EQ, Normalize, Parts and Loudness are plain gains per frequency and over time, so their order makes no difference to the sound. It matters for what is measured: Normalize measures after the EQ and before the parts, so it never undoes a part, and Loudness measures after everything.
+
+The EQ's filters are matched to the analog shapes the display draws, and run with minimum phase in the time domain, so nothing rings before a transient. Bells and shelves are within 0.1 dB of the curve below 10 kHz and within a quarter of a dB up to 16 kHz, where any filter of this order bends towards Nyquist. A part with gain pushes harder into the limiter when the loudness target is high, so the limiter takes some of its lift; the LIM meter shows when.
 
 A plays the original through the same limiter, lifted to the same loudness when MATCH LOUDNESS is on. LISTEN in Clicks and Feedback plays what the step takes away instead of the result.
 
@@ -38,7 +41,9 @@ A plays the original through the same limiter, lifted to the same loudness when 
 - The arrow keys jump 10 seconds, or one minute with Shift. Click the timeline to jump.
 - Modules that are off fold down, and the row scrolls sideways when it does not fit.
 - Howls are marked along the top of the timeline. Click one to switch its cut off or on.
-- Scroll or pinch on the timeline to zoom around the pointer, scroll sideways to pan. `=` and `-` zoom around the playhead, `0` shows the whole night. Dashed lines mark where one file ends and the next begins.
+- Scroll or pinch on the timeline to zoom around the pointer, scroll sideways to pan. `=` and `-` zoom around the playhead, `0` shows the whole night, and so do the − = + keys at the top right of the timeline. Dashed lines mark where one file ends and the next begins.
+- Parts live in the strip under the curves. Drag in the strip to make one, drag it to move it, drag its bottom corners to move its ends and its top corners to set how long it takes to fade in and out. The knob in PARTS is its gain, and ‹ › step from part to part. Backspace removes the selected part.
+- FULL VIEW in EQ or PARTS, or a click on their curve, opens the EQ over the timeline and tray. Drag on an empty spot to make a band: a bell in the middle, a shelf below 40 Hz and above 15 kHz, and the pointer shows which before you click. Double-click below 40 Hz or above 15 kHz for a low or high cut. Drag a band for frequency and gain, scroll over it for Q or slope, Shift for fine adjustment, Alt-click to switch it off, double-click to swap shelf and cut or put a bell back to 0 dB, and Backspace to delete it. A part's view shows the part's spectrum filled and the set around it dashed. Esc closes.
 - `+ SET` adds a set from where the last one ends. Drag its edges on the timeline; they snap to the playhead and to other sets, Alt drags freely. With a set selected, `I` and `O` put its start and end at the playhead, and `[` and `]` jump to them. Sets may overlap, so a handover can be in both files.
 - The first card in the tray holds the night's date, promoter and location, or the selected set's artist and fades. Turning a knob while a set is selected gives that set its own settings (a dot on its chip); NIGHT in the card makes it follow the night again.
 - The button next to EXPORT picks format and quality. The choice is remembered for next time. With sets, EXPORT asks for a folder and writes one file per set; without sets it writes the whole recording as before.
@@ -66,7 +71,7 @@ The core can also be run without the app:
 
 ```sh
 cargo run --release -p mixmaster-core --bin mm -- analyse recording.wav
-cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.wav '{"level_on":true}'
+cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.wav '{"normalize_on":true}'
 cargo run --release -p mixmaster-core --bin mm -- render recording.wav master.mp3 '{}' 320
 cargo run --release -p mixmaster-core --bin mm -- sets REC_001.WAV.mixmaster.json out/ flac 24  # every set of a saved night
 cargo run --release -p mixmaster-core --bin mm -- clicks recording.wav      # what the click detector finds
@@ -81,11 +86,12 @@ A release is built with `scripts/release.sh "What is new"`. It builds one univer
 ## Structure
 
 - `core/`: analysis and audio chain in Rust, with no UI and no audio device.
-  - `analysis.rs`: one pass over the file. Power and cross-spectrum per channel in third-octave bands for every 5 s, loudness per 100 ms, and click and howl candidates.
+  - `analysis.rs`: one pass over the file. Power and cross-spectrum per channel in third-octave bands for every 5 s, the spectrum in 1/24-octave bands for the EQ's display, loudness per 100 ms, and click and howl candidates.
   - `clicks.rs`: finds clicks with a prediction model in both directions, and fills them in with least-squares AR interpolation.
   - `howl.rs`: finds feedback howls as narrow, one-sided tones in long FFT frames, and cuts them with notches that measure the howl's height as they play.
   - `curves.rs`: from measured difference to correction in level and phase.
-  - `params.rs`: the settings, and everything the audio chain needs derived from them. Only reads the analysis, so it runs every time a knob moves. A span measures loudness and fades for one set.
+  - `eq.rs`: the EQ's bands and the filters that play them, matched to analog shapes, and how a part fades its bands in and out.
+  - `params.rs`: the settings and the parts, and everything the audio chain needs derived from them. Only reads the analysis, so it runs every time a knob moves. A span measures loudness and fades for one set.
   - `night.rs`: the night, its sets and their details. Which settings play where, the view put together from the sets, and file names and tags.
   - `chain.rs`: the audio chain. The same code in playback and export.
   - `export.rs`: the export, of the whole recording or one set. WAV and MP3 are written directly, MP3 with a built-in LAME. AIFF, FLAC and AAC go via a temporary WAV and `afconvert`, which ships with macOS. 16 bit gets dither. Tags are written with lofty.

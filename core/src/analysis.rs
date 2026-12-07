@@ -1,5 +1,6 @@
 //! One pass over the whole file: power and cross-spectrum per channel in third-octave bands for each 5 s block,
-//! K-weighted loudness per 100 ms, click candidates and feedback howl candidates. Everything else is derived from this without reading the audio again.
+//! the spectrum in 1/24-octave bands for each block (for the EQ's display), K-weighted loudness per 100 ms, click
+//! candidates and feedback howl candidates. Everything else is derived from this without reading the audio again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -20,6 +21,14 @@ pub const CENTERS: [f32; 29] = [
     1250.0, 1600.0, 2000.0, 2500.0, 3150.0, 4000.0, 5000.0, 6300.0, 8000.0, 10000.0, 12500.0, 16000.0,
 ];
 
+/// The fine spectrum: 1/24-octave bands from 20 Hz to 20 kHz.
+pub const FINE_PER_OCT: f32 = 24.0;
+pub const FINE_BANDS: usize = 241;
+
+pub fn fine_hz(k: usize) -> f32 {
+    20.0 * 2f32.powf(k as f32 / FINE_PER_OCT)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Analysis {
     pub sr: u32,
@@ -30,6 +39,9 @@ pub struct Analysis {
     pub pw: Vec<f32>,
     /// Cross-spectrum conj(L)·R per [block][band][re, im].
     pub cross: Vec<f32>,
+    /// Power of left plus right per [block][fine band], FINE_BANDS per block.
+    #[serde(default)]
+    pub fine: Vec<f32>,
     /// K-weighted mean power per channel per 100 ms.
     pub ms100: Vec<[f32; 2]>,
     pub peak: f32,
@@ -53,6 +65,27 @@ impl Analysis {
     pub fn cross_at(&self, block: usize, band: usize) -> (f32, f32) {
         let i = (block * self.bands() + band) * 2;
         (self.cross[i], self.cross[i + 1])
+    }
+
+    /// The mean spectrum from `t0` to `t1` seconds in dB, one value per fine band. Bands above Nyquist are the
+    /// lowest value.
+    pub fn spectrum(&self, t0: f64, t1: f64) -> Vec<f32> {
+        let n = FINE_BANDS;
+        if self.fine.len() < n || self.blocks == 0 {
+            return vec![-120.0; n];
+        }
+        let b0 = ((t0.max(0.0) / BLOCK_S).floor() as usize).min(self.blocks - 1);
+        let b1 = ((t1.max(0.0) / BLOCK_S).ceil() as usize).clamp(b0 + 1, self.blocks);
+        let mut sum = vec![0f64; n];
+        for b in b0..b1 {
+            for (k, v) in sum.iter_mut().enumerate() {
+                *v += self.fine[b * n + k] as f64;
+            }
+        }
+        let c = (b1 - b0) as f64;
+        let db: Vec<f32> = sum.iter().map(|v| (10.0 * (v / c).max(1e-20).log10()) as f32).collect();
+        let floor = db.iter().cloned().filter(|v| *v > -190.0).fold(f32::INFINITY, f32::min);
+        db.iter().map(|&v| if v > -190.0 { v } else { floor }).collect()
     }
 }
 
@@ -84,12 +117,32 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
             (lo, hi.max(lo + 1).min(NPERSEG / 2 + 1))
         })
         .collect();
+    // Fine bands: the bins inside each, or, where a band is narrower than a bin (the low end), the power density
+    // there interpolated between the two nearest bins and scaled to the band's width.
+    let nyq_bin = NPERSEG / 2;
+    let fine_map: Vec<FineBand> = (0..FINE_BANDS)
+        .map(|k| {
+            let fc = fine_hz(k);
+            let (lo, hi) = (fc * 2f32.powf(-0.5 / FINE_PER_OCT), fc * 2f32.powf(0.5 / FINE_PER_OCT));
+            if hi >= sr as f32 / 2.0 {
+                return FineBand::Above;
+            }
+            let (b0, b1) = ((lo / bin_hz).ceil() as usize, ((hi / bin_hz).ceil() as usize).min(nyq_bin + 1));
+            if b1 > b0 + 1 {
+                FineBand::Bins(b0, b1)
+            } else {
+                let x = fc / bin_hz;
+                let i = (x.floor() as usize).min(nyq_bin - 1);
+                FineBand::Interp(i, x - i as f32, (hi - lo) / bin_hz)
+            }
+        })
+        .collect();
     let win: Vec<f32> =
         (0..NPERSEG).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / NPERSEG as f32).cos()).collect();
     let fft = RealFftPlanner::<f32>::new().plan_fft_forward(NPERSEG);
     let done = AtomicUsize::new(0);
 
-    let rows: Vec<(Vec<f32>, Vec<f32>)> = (0..blocks)
+    let rows: Vec<(Vec<f32>, Vec<f32>, Vec<f32>)> = (0..blocks)
         .into_par_iter()
         .map_init(
             || (fft.make_input_vec(), fft.make_output_vec(), fft.make_output_vec(), fft.make_scratch_vec()),
@@ -131,20 +184,33 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
                     cr.push(cre[lo..hi].iter().sum::<f64>() as f32);
                     cr.push(cim[lo..hi].iter().sum::<f64>() as f32);
                 }
+                let fine: Vec<f32> = fine_map
+                    .iter()
+                    .map(|m| match *m {
+                        FineBand::Bins(a, b) => (a..b).map(|k| pl[k] + pr[k]).sum::<f64>() as f32,
+                        FineBand::Interp(i, f, w) => {
+                            let (p0, p1) = (pl[i] + pr[i], pl[i + 1] + pr[i + 1]);
+                            ((p0 * (1.0 - f as f64) + p1 * f as f64) * w as f64) as f32
+                        }
+                        FineBand::Above => 0.0,
+                    })
+                    .collect();
                 let d = done.fetch_add(1, Ordering::Relaxed);
                 if d % 16 == 0 {
                     progress(0.45 + 0.55 * d as f32 / blocks as f32);
                 }
-                (pw, cr)
+                (pw, cr, fine)
             },
         )
         .collect();
 
     let mut pw = Vec::with_capacity(blocks * nb * 2);
     let mut cross = Vec::with_capacity(blocks * nb * 2);
-    for (p, c) in rows {
+    let mut fine = Vec::with_capacity(blocks * FINE_BANDS);
+    for (p, c, f) in rows {
         pw.extend(p);
         cross.extend(c);
+        fine.extend(f);
     }
     progress(1.0);
     Ok(Analysis {
@@ -154,6 +220,7 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
         blocks,
         pw,
         cross,
+        fine,
         integrated: loudness::integrated(&power),
         lra: loudness::lra(&power),
         ms100,
@@ -161,4 +228,10 @@ pub fn analyse(pcm: &Pcm, progress: &(dyn Fn(f32) + Sync)) -> Result<Analysis> {
         clicks,
         howls,
     })
+}
+
+enum FineBand {
+    Bins(usize, usize),
+    Interp(usize, f32, f32),
+    Above,
 }

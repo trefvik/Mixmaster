@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod chain;
 pub mod clicks;
 pub mod curves;
+pub mod eq;
 pub mod export;
 pub mod howl;
 pub mod limiter;

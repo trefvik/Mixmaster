@@ -1,5 +1,6 @@
-//! The audio chain: click repair, feedback howl cuts, time-varying EQ and phase per channel (STFT with overlap-add), rumble filter,
-//! level evening, static gain and limiter. The same code is used for playback and export.
+//! The audio chain: click repair, feedback howl cuts, balance (time-varying level and phase per channel and band, by
+//! STFT with overlap-add), the EQ of the settings and the parts (filters in the time domain), normalising, the parts'
+//! gain, static gain and limiter. The same code is used for playback and export.
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
 use crate::analysis::BLOCK_S;
 use crate::clicks;
+use crate::eq;
 use crate::howl;
 use crate::limiter::Limiter;
 use crate::params::Derived;
@@ -23,9 +25,6 @@ pub struct Chain {
     inbuf: [Vec<f32>; 2],
     ola: [Vec<f32>; 2],
     band_pos: Vec<(usize, usize, f32)>,
-    freqs: Vec<f32>,
-    hp: Vec<f32>,
-    hp_hz: f32,
     tin: Vec<f32>,
     spec: Vec<Complex<f32>>,
     tout: Vec<f32>,
@@ -36,6 +35,7 @@ pub struct Chain {
     pos: i64,
     limiter: Limiter,
     howl: howl::Bank,
+    eq: eq::Runner,
     pre: Vec<f32>,
     last_gain: Option<f32>,
     /// Output peak per channel for the last hop, and the limiter gain. For the meters.
@@ -82,14 +82,12 @@ impl Chain {
             inbuf: [vec![0.0; NFFT], vec![0.0; NFFT]],
             ola: [vec![0.0; NFFT], vec![0.0; NFFT]],
             band_pos,
-            freqs,
-            hp: vec![1.0; bins],
-            hp_hz: 0.0,
             gb: vec![0.0; nb * 2],
             pb: vec![0.0; nb * 2],
             pos: 0,
             limiter: Limiter::new(sr),
             howl: howl::Bank::new(sr),
+            eq: eq::Runner::new(sr),
             pre: vec![0.0; HOP * 2],
             last_gain: None,
             peak: [0.0; 2],
@@ -110,6 +108,7 @@ impl Chain {
         }
         self.limiter.reset();
         self.howl.reset();
+        self.eq.reset();
         self.pos = pos as i64;
         self.last_gain = None;
     }
@@ -140,16 +139,6 @@ impl Chain {
         let bins = NFFT / 2 + 1;
         let has_eq = !d.g.is_empty() && d.blocks > 0;
         let has_ph = !d.ph.is_empty() && d.blocks > 0;
-        if d.rumble_hz != self.hp_hz {
-            self.hp_hz = d.rumble_hz;
-            for k in 0..bins {
-                self.hp[k] = if d.rumble_hz > 0.0 {
-                    1.0 / (1.0 + (d.rumble_hz / self.freqs[k].max(1e-3)).powi(8)).sqrt()
-                } else {
-                    1.0
-                };
-            }
-        }
         if has_eq {
             // The audio here is the howl bank's delay behind the input.
             let center = self.pos - self.howl.latency() as i64 + HOP as i64 - (NFFT / 2) as i64;
@@ -164,7 +153,6 @@ impl Chain {
                 self.pb[i] = if has_ph { d.ph[a * row + i] * (1.0 - fa) + d.ph[a1 * row + i] * fa } else { 0.0 };
             }
         }
-        let rumble = d.rumble_hz > 0.0;
         let scale = 1.0 / (NFFT as f32 * 2.0);
         const LN10_20: f32 = std::f32::consts::LN_10 / 20.0;
         for ch in 0..2 {
@@ -176,9 +164,9 @@ impl Chain {
                 self.tin[i] = self.inbuf[ch][i] * self.win[i];
             }
             let _ = self.fwd.process_with_scratch(&mut self.tin, &mut self.spec, &mut self.sf);
-            if has_eq || rumble {
+            if has_eq {
                 for k in 0..bins {
-                    let mut m = self.hp[k];
+                    let mut m = 1f32;
                     let mut phase = 0f32;
                     if has_eq {
                         let (i0, i1, fr) = self.band_pos[k];
@@ -208,8 +196,10 @@ impl Chain {
             self.ola[ch][NFFT - HOP..].iter_mut().for_each(|v| *v = 0.0);
         }
 
-        // Gain (level evening and static gain) ramps linearly across the hop, then the limiter.
+        // The EQ, at the position of the audio coming out, so the parts' EQ lines up with their gain.
         let out_frame = self.pos - self.howl.latency() as i64 - (NFFT - HOP) as i64;
+        self.eq.process(&d.eq, out_frame, out);
+        // Gain (normalising, parts and static gain) ramps linearly across the hop, then the limiter.
         let g1 = self.gain_at(d, out_frame + HOP as i64);
         let g0 = self.last_gain.unwrap_or(g1);
         self.last_gain = Some(g1);

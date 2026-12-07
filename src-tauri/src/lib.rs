@@ -151,9 +151,10 @@ fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) ->
             if let Some(n) = saved {
                 night.params = n.params;
                 night.meta = n.meta;
-                // Set times only mean something for the same files.
+                // Set and part times only mean something for the same files.
                 if n.files == names {
                     night.sets = n.sets;
+                    night.parts = n.parts;
                 }
             }
             let mut deriver = Deriver::default();
@@ -217,6 +218,14 @@ fn set_night(state: State<'_, AppState>, night: Night, selected: Option<u64>) ->
     Ok(view)
 }
 
+/// The mean spectrum from `start` to `end` seconds, in dB per 1/24-octave band from 20 Hz. For the EQ's display.
+#[tauri::command]
+fn spectrum(state: State<'_, AppState>, start: f64, end: f64) -> Result<Vec<f32>, String> {
+    let g = state.session.lock().unwrap();
+    let s = g.as_ref().ok_or("no file is open")?;
+    Ok(s.analysis.spectrum(start, end))
+}
+
 #[tauri::command]
 fn set_listen(state: State<'_, AppState>, processed: bool) -> Result<(), String> {
     let mut g = state.session.lock().unwrap();
@@ -278,17 +287,17 @@ fn export_file(app: AppHandle, state: State<'_, AppState>, path: String, output:
     if update::running() {
         return Err("Mixmaster is being updated".into());
     }
-    let (pcm, analysis, params) = {
+    let (pcm, analysis, (params, parts)) = {
         let g = state.session.lock().unwrap();
         let s = g.as_ref().ok_or("no file is open")?;
         s.engine.shared.playing.store(false, Ordering::Relaxed);
-        (s.pcm.clone(), s.analysis.clone(), s.night.params.clone())
+        (s.pcm.clone(), s.analysis.clone(), (s.night.params.clone(), s.night.parts.clone()))
     };
     let exporting = state.exporting.clone();
     exporting.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
         let a = app.clone();
-        let r = export::render(&pcm, &analysis, &params, Path::new(&path), &output, &move |f| {
+        let r = export::render(&pcm, &analysis, &params, &parts, Path::new(&path), &output, &move |f| {
             let _ = a.emit("progress", Progress { stage: "Exporting".into(), frac: f });
         });
         exporting.store(false, Ordering::Relaxed);
@@ -331,7 +340,7 @@ fn export_sets(app: AppHandle, state: State<'_, AppState>, dir: String, output: 
     if update::running() {
         return Err("Mixmaster is being updated".into());
     }
-    let (pcm, analysis, jobs) = {
+    let (pcm, analysis, jobs, parts) = {
         let g = state.session.lock().unwrap();
         let s = g.as_ref().ok_or("no file is open")?;
         if s.night.sets.is_empty() {
@@ -348,7 +357,7 @@ fn export_sets(app: AppHandle, state: State<'_, AppState>, dir: String, output: 
                 (path, s.night.effective(set), Night::span(set, s.pcm.sr), night::tags(&s.night.meta, set, i + 1))
             })
             .collect();
-        (s.pcm.clone(), s.analysis.clone(), jobs)
+        (s.pcm.clone(), s.analysis.clone(), jobs, s.night.parts.clone())
     };
     let exporting = state.exporting.clone();
     exporting.store(true, Ordering::Relaxed);
@@ -359,7 +368,7 @@ fn export_sets(app: AppHandle, state: State<'_, AppState>, dir: String, output: 
         for (i, (path, params, span, tags)) in jobs.iter().enumerate() {
             let a = app.clone();
             let stage = format!("Exporting set {} of {n}", i + 1);
-            let r = export::render_set(&pcm, &analysis, params, span, path, &output, tags, &move |f| {
+            let r = export::render_set(&pcm, &analysis, params, &parts, span, path, &output, tags, &move |f| {
                 let _ = a.emit("progress", Progress { stage: stage.clone(), frac: f });
             });
             match r {
@@ -412,6 +421,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            spectrum,
             initial_file,
             open_files,
             set_night,

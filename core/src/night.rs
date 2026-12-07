@@ -10,7 +10,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, BLOCK_S};
-use crate::params::{derive_span, Derived, Params, Span, View};
+use crate::eq::Band;
+use crate::params::{derive_span, Derived, Params, Part, Span, View};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -50,16 +51,42 @@ pub struct Night {
     pub params: Params,
     pub meta: Meta,
     pub sets: Vec<Set>,
+    /// Stretches with their own gain and EQ. They belong to the recording, whichever set plays them.
+    pub parts: Vec<Part>,
+}
+
+/// Settings saved before the EQ had a rumble filter instead. It becomes the EQ's low cut, which is the same
+/// filter: 24 dB per octave at the same frequency.
+fn migrate(p: &mut serde_json::Value) {
+    let Some(o) = p.as_object_mut() else { return };
+    if o.contains_key("eq") || !(o.contains_key("rumble_on") || o.contains_key("rumble_hz")) {
+        return;
+    }
+    let on = o.get("rumble_on").and_then(|v| v.as_bool()).unwrap_or(true);
+    let hz = o.get("rumble_hz").and_then(|v| v.as_f64()).unwrap_or(20.0) as f32;
+    let band = Band { on, ..Band::low_cut(hz, 24) };
+    o.insert("eq".into(), serde_json::to_value(vec![band]).unwrap_or_default());
 }
 
 impl Night {
     /// Reads a saved night. Versions before sets saved only the settings, and those become a night without sets.
     pub fn from_json(text: &str) -> Option<Night> {
-        let v: serde_json::Value = serde_json::from_str(text).ok()?;
-        let o = v.as_object()?;
+        let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+        let o = v.as_object_mut()?;
         if o.contains_key("params") || o.contains_key("sets") || o.contains_key("files") {
+            if let Some(p) = o.get_mut("params") {
+                migrate(p);
+            }
+            if let Some(sets) = o.get_mut("sets").and_then(|s| s.as_array_mut()) {
+                for s in sets {
+                    if let Some(p) = s.get_mut("params") {
+                        migrate(p);
+                    }
+                }
+            }
             serde_json::from_value(v).ok()
         } else {
+            migrate(&mut v);
             Some(Night { params: serde_json::from_value(v).ok()?, ..Night::default() })
         }
     }
@@ -130,11 +157,17 @@ pub struct NightView {
 #[derive(Default)]
 pub struct Deriver {
     cache: HashMap<(u64, bool), (Params, Option<Span>, Arc<Derived>)>,
+    /// The parts the cache was derived with. Changing them derives everything again.
+    parts: Vec<Part>,
 }
 
 impl Deriver {
     /// The plan for the night, processed (B) or original (A). Sets whose settings changed are derived in parallel.
     pub fn plan(&mut self, a: &Analysis, night: &Night, selected: Option<u64>, bypass: bool) -> Plan {
+        if self.parts != night.parts {
+            self.cache.clear();
+            self.parts = night.parts.clone();
+        }
         let mut order: Vec<&Set> = night.sets.iter().filter(|s| s.end > s.start).collect();
         order.sort_by(|x, y| {
             let sx = Some(x.id) == selected;
@@ -147,7 +180,7 @@ impl Deriver {
         let fresh: Vec<(u64, Arc<Derived>)> = jobs
             .par_iter()
             .filter(|(id, p, span)| !matches!(self.cache.get(&(*id, bypass)), Some((cp, cs, _)) if cp == p && cs == span))
-            .map(|(id, p, span)| (*id, Arc::new(derive_span(a, p, bypass, span.as_ref()))))
+            .map(|(id, p, span)| (*id, Arc::new(derive_span(a, p, &night.parts, bypass, span.as_ref()))))
             .collect();
         for (id, d) in fresh {
             let (_, p, span) = jobs.iter().find(|j| j.0 == id).unwrap();
@@ -182,7 +215,8 @@ pub fn stitch(a: &Analysis, plan: &Plan) -> NightView {
             }
         };
         copy(&mut v.loud_after, &w.loud_after);
-        copy(&mut v.level_gain, &w.level_gain);
+        copy(&mut v.normalize_gain, &w.normalize_gain);
+        copy(&mut v.parts_gain, &w.parts_gain);
         copy(&mut v.bass_before, &w.bass_before);
         copy(&mut v.bass_after, &w.bass_after);
         copy(&mut v.mid_before, &w.mid_before);
@@ -371,13 +405,27 @@ mod tests {
     #[test]
     fn old_settings_become_a_night() {
         let n = Night::from_json(r#"{"level_on": true, "target_lufs": -12}"#).unwrap();
-        assert!(n.params.level_on && n.sets.is_empty());
+        assert!(n.params.normalize_on && n.sets.is_empty());
         assert_eq!(n.params.target_lufs, -12.0);
         let mut night = Night::default();
         night.sets.push(set(7, 1.0, 2.0, "A"));
-        night.params.level_on = true;
+        night.params.normalize_on = true;
+        night.parts.push(Part { id: 1, start: 10.0, end: 70.0, db: 2.0, ..Part::default() });
         let back = Night::from_json(&serde_json::to_string(&night).unwrap()).unwrap();
         assert_eq!(back, night);
+    }
+
+    #[test]
+    fn rumble_becomes_the_eq_low_cut() {
+        use crate::eq::Shape;
+        let n = Night::from_json(r#"{"params": {"rumble_on": true, "rumble_hz": 30}, "sets": [{"id": 1, "params": {"rumble_on": false}}]}"#).unwrap();
+        assert_eq!(n.params.eq.len(), 1);
+        let b = &n.params.eq[0];
+        assert!(b.shape == Shape::LowCut && b.hz == 30.0 && b.slope == 24 && b.on);
+        assert!(!n.sets[0].params.as_ref().unwrap().eq[0].on);
+        // Saved with an EQ: kept as it is.
+        let n = Night::from_json(r#"{"params": {"eq": [], "rumble_on": true}}"#).unwrap();
+        assert!(n.params.eq.is_empty());
     }
 
     #[test]
