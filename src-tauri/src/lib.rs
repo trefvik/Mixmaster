@@ -33,6 +33,14 @@ struct AppState {
     session: Arc<Mutex<Option<Session>>>,
     busy: Arc<Mutex<bool>>,
     exporting: Arc<AtomicBool>,
+    opened: Mutex<Opened>,
+}
+
+/// Files Finder asks the app to open. They can arrive before the page is listening, so they wait here until it asks.
+#[derive(Default)]
+struct Opened {
+    ready: bool,
+    paths: Vec<String>,
 }
 
 /// True while an export is being written. An update must not restart the app in the middle of one.
@@ -392,13 +400,22 @@ fn export_sets(app: AppHandle, state: State<'_, AppState>, dir: String, output: 
     Ok(())
 }
 
-/// File given on the command line or in MIXMASTER_OPEN, so the app can open straight onto a recording.
+/// Files to open at start: from Finder (Open With, or dropped on the icon), MIXMASTER_OPEN or the command line.
+/// After this, files from Finder go straight to the page as the "open" event.
 #[tauri::command]
-fn initial_file() -> Option<String> {
+fn initial_files(state: State<AppState>) -> Vec<String> {
+    let mut opened = state.opened.lock().unwrap();
+    opened.ready = true;
+    let paths = std::mem::take(&mut opened.paths);
+    if !paths.is_empty() {
+        return paths;
+    }
     std::env::var("MIXMASTER_OPEN")
         .ok()
         .or_else(|| std::env::args().nth(1))
         .filter(|p| Path::new(p).is_file())
+        .into_iter()
+        .collect()
 }
 
 pub fn run() {
@@ -422,7 +439,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             spectrum,
-            initial_file,
+            initial_files,
             open_files,
             set_night,
             set_listen,
@@ -436,6 +453,24 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("could not start Mixmaster")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let paths: Vec<String> = urls
+                    .iter()
+                    .filter_map(|u| u.to_file_path().ok())
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                if !paths.is_empty() {
+                    let state = app.state::<AppState>();
+                    let mut opened = state.opened.lock().unwrap();
+                    if opened.ready {
+                        let _ = app.emit("open", paths);
+                    } else {
+                        opened.paths.extend(paths);
+                    }
+                }
+            }
             // The cache is several gigabytes for a long mix. Clean it up when the app quits.
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();

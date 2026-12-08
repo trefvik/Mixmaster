@@ -35,7 +35,7 @@ A plays the original through the same limiter, lifted to the same loudness when 
 
 ## Usage
 
-- Drop a file in the window or press OPEN. WAV, FLAC, MP3, M4A and AIFF. Drop or pick all parts of a split recording at once; they are played in name order and must have the same sample rate. Opening the first part of a saved night opens all of its parts again.
+- Drop a file in the window or on the app icon, press OPEN, or choose Mixmaster under Open With in Finder. WAV, FLAC, MP3, M4A and AIFF. Drop or pick all parts of a split recording at once; they are played in name order and must have the same sample rate. Opening the first part of a saved night opens all of its parts again.
 - Drag a knob to adjust. Hold Shift for fine adjustment. Double-click resets.
 - Space plays and pauses. A and B switch between original and processed, Tab toggles.
 - The arrow keys jump 10 seconds, or one minute with Shift. Click the timeline to jump.

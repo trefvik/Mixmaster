@@ -1362,6 +1362,7 @@
       if (t === "drop" && ev.payload.paths && ev.payload.paths.length) openPaths(ev.payload.paths);
     });
   }
-  invoke("initial_file").then((p) => { if (p) openPaths([p]); }).catch(() => {});
+  listen("open", (e) => { if (e.payload.length) openPaths(e.payload); });
+  invoke("initial_files").then((p) => { if (p && p.length) openPaths(p); }).catch(() => {});
   tick();
 })();
