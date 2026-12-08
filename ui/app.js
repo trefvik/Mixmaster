@@ -264,6 +264,20 @@
     return false;
   }
 
+  // The tray keeps one height whichever modules are on, so the timeline does not jump when one is switched.
+  // It is the height of the tallest module unfolded at the narrowest it can be, measured with nothing animating.
+  function trayHeight() {
+    grid.style.height = "";
+    grid.classList.add("measure");
+    const offs = MODS.filter((m) => m.el.classList.contains("off"));
+    offs.forEach((m) => m.el.classList.remove("off"));
+    const h = Math.max(...[...grid.children].map((el) => el.offsetHeight));
+    offs.forEach((m) => m.el.classList.add("off"));
+    void grid.offsetHeight;
+    grid.classList.remove("measure");
+    grid.style.height = h + parseFloat(getComputedStyle(grid).paddingBottom) + "px";
+  }
+
   function renderMods() {
     if (!P) return;
     MODS.forEach((m) => {
@@ -1412,6 +1426,7 @@
     app.classList.remove("busy", "empty");
     $("abA").classList.remove("on"); $("abB").classList.add("on");
     renderMods(); renderStats(); renderSets(); renderCard();
+    trayHeight();
     toast(info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
   });
   listen("failed", (e) => fail(String(e.payload)));

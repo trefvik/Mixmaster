@@ -57,6 +57,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .grid { flex: none; display: flex; gap: 12px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-bottom: 2px; }
 .grid > .mod { flex: 1 0 214px; max-width: 300px; min-width: 0; transition: flex-basis .25s cubic-bezier(.3, 1.2, .5, 1), flex-grow .25s; }
 .grid > .mod.off { flex: 0 0 52px; padding: 12px 0; align-items: center; }
+.grid.measure > .mod { transition: none; }
+.grid.measure > .mod:not(.label) { flex: 0 0 214px; }
 .grid.more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
 .grid.more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
 .grid.more-left.more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
