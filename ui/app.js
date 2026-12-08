@@ -44,7 +44,7 @@
   const segOf = (id) => (NV ? NV.segs.find((g) => g.id === id) : null);
   const curSeg = () => { const s = selSet() || setAt(st.pos_s); return segOf(s ? s.id : 0) || segOf(0) || {}; };
   const setNo = (s) => N.sets.indexOf(s) + 1;
-  const where = () => (selSet() ? "set" : N && N.sets.length ? "night" : "mix");
+  const where = () => (selSet() ? "set" : N && N.sets.length ? "recording" : "mix");
 
   // ---------- parts ----------
   function partsByTime() { return N ? [...(N.parts || [])].sort((a, b) => a.start - b.start) : []; }
@@ -368,8 +368,6 @@
   const TOP = 30, TAB0 = 10, TAB1 = 26, PH = 18;
   // The parts strip: top and bottom, and the bottom of the curves above it.
   const strip = (h) => { const b = h - 16; return { s0: b - PH, s1: b, yB: b - PH - 4 }; };
-  // The zoom keys sit over the top right corner. Set tabs stop short of them.
-  const KEYS_W = 70;
   const X = (t, w) => ((t - tv.t0) / span()) * w;
   const TICKS = [5, 10, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200];
 
@@ -455,7 +453,7 @@
       if (x1 < 0 || x0 > w) return;
       g.strokeStyle = on ? ink : dim; g.lineWidth = on ? 1.5 : 1;
       [x0, x1].forEach((x) => { g.beginPath(); g.moveTo(Math.round(x) + 0.5, TAB0); g.lineTo(Math.round(x) + 0.5, yB); g.stroke(); });
-      const a = Math.max(x0, 0), b = Math.min(x1, w - KEYS_W);
+      const a = Math.max(x0, 0), b = Math.min(x1, w);
       if (b - a < 2) return;
       g.fillStyle = on ? ink : line;
       g.beginPath(); g.roundRect(a, TAB0, Math.max(2, b - a), TAB1 - TAB0, 4); g.fill();
@@ -692,12 +690,14 @@
       setsEl.appendChild(b);
       return b;
     };
-    chip("NIGHT", sel == null, info.files.length > 1 ? info.files.join(" · ") : info.files[0], () => select(null), "night");
+    chip("FULL RECORDING", sel == null, info.files.length > 1 ? info.files.join(" · ") : info.files[0], () => select(null), "night");
     [...N.sets].sort((a, b) => a.start - b.start).forEach((s) => {
       const name = esc(s.artist || "").toUpperCase();
       chip(`<b>${setNo(s)}</b>${name}${s.params ? '<i class="own"></i>' : ""}`, s.id === sel, clock(s.start) + " – " + clock(s.end), () => select(s.id));
     });
-    chip("+ SET", false, "Add a set after the last one", addSet, "add");
+    // Before there are sets the key splits the recording; after, each new set starts where the last one ends.
+    if (N.sets.length) chip("+ NEXT SET", false, "A new set from where the last one ends", addSet, "add");
+    else chip("SPLIT INTO SETS", false, "Make the first set, then drag its edges on the timeline", addSet, "add");
   }
   const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   // A new set starts where the last one ends and runs to the end of the night. With no room left, it starts at
@@ -737,7 +737,7 @@
         `<div class="row"><span class="lab">Artist</span><input class="txt" id="fArt" spellcheck="false"></div>` +
         `<div class="row"><span class="lab">Fade in</span><input type="range" min="0" max="30" step="0.5" id="fIn"><output id="oIn"></output></div>` +
         `<div class="row"><span class="lab">Fade out</span><input type="range" min="0" max="30" step="0.5" id="fOut"><output id="oOut"></output></div>` +
-        `<div class="row"><span class="lab">Settings</span><div class="mini"><button id="fFollow">NIGHT</button><button id="fOwn">OWN</button></div></div>` +
+        `<div class="row"><span class="lab">Settings</span><div class="mini"><button id="fFollow">FOLLOW FULL</button><button id="fOwn">OWN</button></div></div>` +
       `</div>`;
     grid.insertBefore(d, grid.firstChild);
     ["cardTtl", "cardSub", "cardDel", "cardNight", "cardSet", "fDate", "fProm", "fLoc", "fArt", "fIn", "oIn", "fOut", "oOut", "fFollow", "fOwn"].forEach((k) => (card[k] = $(k)));
@@ -752,7 +752,7 @@
     card.fFollow.onclick = async () => {
       const s = selSet();
       if (!s || !s.params) return;
-      const ok = T ? await T.dialog.confirm(`Drop the own settings of set ${setNo(s)} and follow the night?`, { title: "Mixmaster", kind: "warning" }) : true;
+      const ok = T ? await T.dialog.confirm(`Drop the own settings of set ${setNo(s)} and follow the full recording?`, { title: "Mixmaster", kind: "warning" }) : true;
       if (!ok) return;
       s.params = null; P = ctxParams(); staticLayer = null; renderMods(); renderSets(); renderCard(); queue();
     };
@@ -766,7 +766,7 @@
     card.cardSet.style.display = s ? "" : "none";
     card.cardDel.style.display = s ? "" : "none";
     if (!s) {
-      card.cardTtl.textContent = "Night";
+      card.cardTtl.textContent = "Full recording";
       card.cardSub.textContent = (info.files.length > 1 ? info.files.length + " files · " : "") + clock(info.seconds) +
         (N.sets.length ? " · " + N.sets.length + (N.sets.length === 1 ? " set" : " sets") : "");
       val(card.fDate, N.meta.date || ""); val(card.fProm, N.meta.promoter || ""); val(card.fLoc, N.meta.location || "");
