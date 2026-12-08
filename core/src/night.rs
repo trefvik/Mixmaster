@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, BLOCK_S};
 use crate::eq::Band;
-use crate::params::{derive_span, Derived, Params, Part, Span, View};
+use crate::params::{derive_span, Derived, Params, Part, Span, View, LOUD_S};
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -217,7 +217,6 @@ pub fn stitch(a: &Analysis, plan: &Plan) -> NightView {
                 *d = *s;
             }
         };
-        copy(&mut v.loud_after, &w.loud_after);
         copy(&mut v.normalize_gain, &w.normalize_gain);
         copy(&mut v.parts_gain, &w.parts_gain);
         copy(&mut v.bass_before, &w.bass_before);
@@ -225,6 +224,12 @@ pub fn stitch(a: &Analysis, plan: &Plan) -> NightView {
         copy(&mut v.mid_before, &w.mid_before);
         copy(&mut v.mid_after, &w.mid_after);
         if let (Some(d), Some(s)) = (v.clicks.get_mut(t), w.clicks.get(t)) {
+            *d = *s;
+        }
+    }
+    for (k, d) in v.loud_after.iter_mut().enumerate() {
+        let w = &plan.seg_at(((k as f64 + 0.5) * LOUD_S * sr) as u64).d.view;
+        if let Some(s) = w.loud_after.get(k) {
             *d = *s;
         }
     }

@@ -4,6 +4,11 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, BLOCK_S};
+
+/// Spacing of the loudness curves in the view, in seconds.
+pub const LOUD_S: f64 = 1.0;
+/// Window of each point on those curves, in 100 ms values: EBU short-term, 3 s.
+const LOUD_WIN: usize = 30;
 use crate::clicks::{self, Click};
 use crate::curves::{self, CurveParams};
 use crate::eq::{self, Band, Envelope, Stage};
@@ -218,9 +223,10 @@ pub struct View {
     pub static_gain_db: f32,
     pub predicted_lufs: f32,
     pub original_lufs: f32,
-    /// Per 5 s block.
+    /// Short-term loudness (3 s window) every LOUD_S seconds, so the curves hold their shape when zoomed in.
     pub loud_before: Vec<f32>,
     pub loud_after: Vec<f32>,
+    /// Per 5 s block.
     pub normalize_gain: Vec<f32>,
     /// What the parts add, in dB per 5 s block.
     pub parts_gain: Vec<f32>,
@@ -456,11 +462,17 @@ pub fn derive_span(a: &Analysis, p: &Params, parts: &[Part], bypass: bool, span:
     let static_gain = if p.loud_on { p.target_lufs as f64 - i_lev } else { 0.0 };
     let predicted = i_lev + static_gain;
 
-    let blockwise = |v: &[f64], gain_db: f64| -> Vec<f32> {
-        (0..blocks)
-            .map(|t| {
-                let s = &v[(t * per_block).min(n)..((t + 1) * per_block).min(n)];
-                if s.is_empty() { -70.0 } else { lufs(s.iter().sum::<f64>() / s.len() as f64) + gain_db as f32 }
+    let short_term = |v: &[f64], gain_db: f64| -> Vec<f32> {
+        let mut sum = vec![0f64; v.len() + 1];
+        for (i, x) in v.iter().enumerate() {
+            sum[i + 1] = sum[i] + x;
+        }
+        let per = (LOUD_S * 10.0) as usize;
+        (0..n.div_ceil(per))
+            .map(|k| {
+                let c = k * per + per / 2;
+                let (a, b) = (c.saturating_sub(LOUD_WIN / 2), (c + LOUD_WIN / 2).min(n));
+                if b <= a { -70.0 } else { lufs((sum[b] - sum[a]) / (b - a) as f64) + gain_db as f32 }
             })
             .collect()
     };
@@ -476,8 +488,8 @@ pub fn derive_span(a: &Analysis, p: &Params, parts: &[Part], bypass: bool, span:
         static_gain_db: static_gain as f32,
         predicted_lufs: predicted as f32,
         original_lufs: i_orig as f32,
-        loud_before: blockwise(&before, 0.0),
-        loud_after: blockwise(&after_lev, static_gain),
+        loud_before: short_term(&before, 0.0),
+        loud_after: short_term(&after_lev, static_gain),
         normalize_gain: (0..blocks)
             .map(|t| {
                 let s = &lev[(t * per_block).min(n)..((t + 1) * per_block).min(n)];
@@ -548,5 +560,48 @@ pub fn derive_span(a: &Analysis, p: &Params, parts: &[Part], bypass: bool, span:
         ceiling: 10f32.powf(p.ceiling_db / 20.0),
         fade,
         view,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pcm::Pcm;
+
+    /// The loudness curves have a point every second, follow a step in level within the short-term window, and the
+    /// after curve carries a part's gain.
+    #[test]
+    fn loudness_curves_hold_their_shape_close_up() {
+        let sr = 48_000u32;
+        let dir = std::env::temp_dir().join(format!("mixmaster-test-curves-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("pcm.f32");
+        let mut rng = 0x1234_5678u32;
+        let mut noise = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng >> 8) as f32 / 16_777_216.0 - 0.5
+        };
+        // 30 s of noise, 12 dB louder from 15 s.
+        let frames = sr as usize * 30;
+        let samples: Vec<f32> = (0..frames * 2).map(|i| noise() * if i / 2 < frames / 2 { 0.05 } else { 0.2 }).collect();
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        std::fs::write(&cache, bytes).unwrap();
+        let pcm = Pcm::open(&cache, sr).unwrap();
+        let a = crate::analysis::analyse(&pcm, &|_| {}).unwrap();
+        let p = Params { balance_on: false, eq_on: false, click_on: false, howl_on: false, normalize_on: false, loud_on: false, ..Params::default() };
+        let part = Part { id: 1, start: 20.0, end: 30.0, rise: 0.0, fall: 0.0, db: 6.0, ..Part::default() };
+        let v = derive(&a, &p, &[part], false).view;
+        std::fs::remove_dir_all(&dir).ok();
+
+        assert_eq!(v.loud_before.len(), 30);
+        let (quiet, loud) = (v.loud_before[5], v.loud_before[10 + 15]);
+        assert!((loud - quiet - 12.0).abs() < 0.5, "step {quiet} → {loud}");
+        // Seconds away from the step, the curve has settled on either side; on it, it is between.
+        assert!((v.loud_before[12] - quiet).abs() < 0.3 && (v.loud_before[17] - loud).abs() < 0.3);
+        assert!(v.loud_before[15] > quiet + 3.0 && v.loud_before[15] < loud - 0.5);
+        assert!((v.loud_after[25] - v.loud_before[25] - 6.0).abs() < 0.2);
+        assert!((v.loud_after[10] - v.loud_before[10]).abs() < 0.05);
     }
 }

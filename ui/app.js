@@ -366,18 +366,28 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     return [g, w, h];
   }
-  // One value per pixel column of a series with one value per `per` seconds, for the part in view.
+  // One value per pixel column of a series with one value per `per` seconds, for the part in view. Where a column
+  // covers several values, `fn` sums them up. Zoomed in closer than that, the values are joined by straight lines
+  // between their centres, the way the audio chain glides between them.
   function cols(arr, per, w, fn) {
-    const n = arr.length, out = new Array(w), sp = span();
+    const n = arr.length, out = new Array(w), sp = span(), fine = sp / w < per;
     for (let x = 0; x < w; x++) {
+      if (fine) {
+        const i = clamp((tv.t0 + ((x + 0.5) / w) * sp) / per - 0.5, 0, n - 1), a = Math.floor(i), b = Math.min(a + 1, n - 1);
+        if (n === 0 || (tv.t0 + (x / w) * sp) / per >= n) { out[x] = null; continue; }
+        const va = fn(arr, a, a + 1), vb = fn(arr, b, b + 1);
+        out[x] = va + (vb - va) * (i - a);
+        continue;
+      }
       const a = Math.floor((tv.t0 + (x / w) * sp) / per), b = Math.max(a + 1, Math.floor((tv.t0 + ((x + 1) / w) * sp) / per));
       out[x] = a >= n ? null : fn(arr, Math.max(0, a), Math.min(b, n));
     }
     return out;
   }
-  const mean = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s += a[k]; return s / (j - i); };
   const maxAbs = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s = Math.max(s, Math.abs(a[k])); return s; };
   const maxOf = (a, i, j) => { let s = -1e9; for (let k = i; k < j; k++) s = Math.max(s, a[k]); return s; };
+  // Loudness in LUFS averaged as power, so a column over many seconds reads like a meter over that stretch.
+  const meanLufs = (a, i, j) => { let s = 0; for (let k = i; k < j; k++) s += 10 ** (a[k] / 10); return 10 * Math.log10(s / (j - i)); };
   // Howls along the very top, set tabs below them, then the curves, the parts strip and the time.
   const TOP = 30, TAB0 = 10, TAB1 = 26, PH = 18;
   // The parts strip: top and bottom, and the bottom of the curves above it.
@@ -427,7 +437,7 @@
     g.globalAlpha = 1;
     if (P.loud_on) { g.strokeStyle = acc; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(0, yL(P.target_lufs)); g.lineTo(w, yL(P.target_lufs)); g.stroke(); g.setLineDash([]); }
     const path = (arr, color, lw) => {
-      const v = cols(arr, 5, w, mean);
+      const v = cols(arr, 1, w, meanLufs);
       g.strokeStyle = color; g.lineWidth = lw; g.beginPath();
       let pen = false;
       v.forEach((y, x) => { if (y == null) { pen = false; return; } pen ? g.lineTo(x + 0.5, yL(y)) : g.moveTo(x + 0.5, yL(y)); pen = true; });
