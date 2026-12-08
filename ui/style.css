@@ -10,7 +10,11 @@
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font-family: var(--sans); -webkit-user-select: none; user-select: none; cursor: default; }
-#app { height: 100%; display: flex; flex-direction: column; padding: 14px; gap: 12px; }
+#app { height: 100%; display: flex; flex-direction: column; padding: 0 14px 14px; gap: 12px; }
+/* The window's title bar is drawn by the app, with the traffic lights over its left end. */
+.titlebar { flex: none; height: 30px; display: flex; align-items: center; padding-left: 64px; margin-bottom: -2px; }
+.titlebar .mark { width: 34px; height: 21px; }
+.titlebar .word { font-size: 11px; }
 .lab { font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 
 header { display: flex; align-items: center; gap: 16px; }
