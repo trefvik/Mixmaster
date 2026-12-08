@@ -11,6 +11,7 @@ use mixmaster_core::analysis::{self, Analysis};
 use mixmaster_core::export;
 use mixmaster_core::loudness;
 use mixmaster_core::night::{self, Deriver, Night, NightView};
+use mixmaster_core::params::Params;
 use mixmaster_core::pcm::{self, Pcm};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -155,7 +156,7 @@ fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) ->
             let analysis = Arc::new(an);
             let names: Vec<String> = files.iter().map(|p| file_name(p)).collect();
             let restored = saved.is_some();
-            let mut night = Night { files: names.clone(), ..Night::default() };
+            let mut night = Night { files: names.clone(), params: Params::fresh(), ..Night::default() };
             if let Some(n) = saved {
                 night.params = n.params;
                 night.meta = n.meta;

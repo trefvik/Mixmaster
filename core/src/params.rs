@@ -58,6 +58,23 @@ pub struct Params {
     pub match_ab: bool,
 }
 
+impl Params {
+    /// What a recording opened for the first time starts with: every module off, so the user turns on what they
+    /// want and hears what each one does. The modules show which of them have something to suggest.
+    pub fn fresh() -> Self {
+        Self {
+            balance_on: false,
+            eq_on: false,
+            parts_on: false,
+            click_on: false,
+            howl_on: false,
+            normalize_on: false,
+            loud_on: false,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for Params {
     fn default() -> Self {
         Self {
@@ -221,6 +238,14 @@ pub struct View {
     /// The howls found at the current sensitivity, also those switched off: start and end in seconds, channel and
     /// frequency.
     pub howls: Vec<HowlView>,
+    /// When the clicks and howls the modules would take at their settings happen, also while the modules are off.
+    #[serde(skip)]
+    pub found_click_times: Vec<f32>,
+    #[serde(skip)]
+    pub found_howl_starts: Vec<f32>,
+    /// How many there are of them in the whole night, each counted with the settings heard where it happens.
+    pub found_clicks: usize,
+    pub found_howls: usize,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -302,19 +327,22 @@ pub fn derive_span(a: &Analysis, p: &Params, parts: &[Part], bypass: bool, span:
     } else {
         Vec::new()
     };
-    let click_list: Vec<Click> = if p.click_on {
-        let th = click_threshold(p.click_amount);
-        let max_len = (p.click_max_ms.max(0.0) / 1000.0 * a.sr as f32).round() as u16;
-        a.clicks.iter().filter(|c| c.strength() >= th && c.len <= max_len.max(1)).copied().collect()
-    } else {
-        Vec::new()
-    };
+    // What the click and howl modules would take at their settings, also while they are off. A module that is off
+    // with something to take shows that it has a suggestion.
+    let th = click_threshold(p.click_amount);
+    let max_len = (p.click_max_ms.max(0.0) / 1000.0 * a.sr as f32).round() as u16;
+    let click_found: Vec<Click> = a.clicks.iter().filter(|c| c.strength() >= th && c.len <= max_len.max(1)).copied().collect();
     let (min_prom, min_asym) = howl_thresholds(p.howl_sensitivity);
-    let chosen: Vec<&howl::Howl> = if p.howl_on {
-        a.howls.list.iter().filter(|h| h.fundamental.max_prom() >= min_prom && h.fundamental.asymmetry() >= min_asym).collect()
-    } else {
-        Vec::new()
-    };
+    let howl_found: Vec<&howl::Howl> =
+        a.howls.list.iter().filter(|h| h.fundamental.max_prom() >= min_prom && h.fundamental.asymmetry() >= min_asym).collect();
+    let found_click_times: Vec<f32> = click_found.iter().map(|c| (c.frame as f64 / sr) as f32).collect();
+    let found_howl_starts: Vec<f32> = howl_found
+        .iter()
+        .filter(|h| !p.howl_off.contains(&h.id()))
+        .map(|h| h.fundamental.start as f32 * a.howls.hop_s)
+        .collect();
+    let click_list: Vec<Click> = if p.click_on { click_found } else { Vec::new() };
+    let chosen: Vec<&howl::Howl> = if p.howl_on { howl_found } else { Vec::new() };
     let notches = howl::notches(&a.howls, a.sr, chosen.iter().copied().filter(|h| !p.howl_off.contains(&h.id())), p.howl_amount);
     let howl_view: Vec<HowlView> = chosen
         .iter()
@@ -471,6 +499,10 @@ pub fn derive_span(a: &Analysis, p: &Params, parts: &[Part], bypass: bool, span:
         click_times: click_list.iter().map(|c| (c.frame as f64 / sr) as f32).collect(),
         click_ch: click_list.iter().map(|c| c.ch).collect(),
         howls: howl_view,
+        found_click_times,
+        found_howl_starts,
+        found_clicks: 0,
+        found_howls: 0,
     };
 
     if bypass {

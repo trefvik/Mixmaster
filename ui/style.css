@@ -69,6 +69,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .ttl { font-family: var(--mono); font-size: 12px; letter-spacing: .16em; text-transform: uppercase; display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .led { width: 8px; height: 8px; border-radius: 50%; background: var(--line); transition: background .15s, box-shadow .15s; }
 .mod:not(.off) .led { background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+/* Off, with something to suggest: the lamp breathes, like a standby light. */
+.mod.off.has .led { background: var(--acc); animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { opacity: .25; box-shadow: none; } 50% { opacity: 1; box-shadow: 0 0 8px var(--acc); } }
+@media (prefers-reduced-motion: reduce) { .mod.off.has .led { animation: none; opacity: .6; } }
 .sw { width: 40px; height: 22px; border-radius: 11px; border: 1px solid var(--line); background: var(--bg); position: relative; padding: 0; }
 .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--dim); transition: transform .2s cubic-bezier(.3, 1.7, .5, 1), background .2s; }
 .mod:not(.off) .sw::after { transform: translateX(18px); background: var(--ink); }
@@ -172,9 +176,10 @@ footer { display: flex; align-items: center; gap: 14px; }
 
 /* The full view of an EQ. It covers the timeline and the tray and leaves the transport below it free. */
 #work { position: relative; }
-.full { position: absolute; left: 0; right: 0; top: 0; bottom: 56px; display: none; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; z-index: 3; }
+.full { position: absolute; left: 0; right: 0; top: 0; bottom: 56px; display: none; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; z-index: 3; overflow: hidden; }
 #app.fullon .full { display: flex; }
-.fhead { display: flex; align-items: center; gap: 12px; padding: 10px 12px 0; }
+.fhead { display: flex; align-items: center; gap: 12px; padding: 8px 8px 0 12px; }
+.fhead .key { padding: 6px 12px; }
 .fhead .pnav { margin: 0; }
 .finfo { font-family: var(--mono); font-size: 11px; color: var(--dim); white-space: nowrap; }
 .ovl span { font-family: var(--mono); font-size: 10px; letter-spacing: .1em; padding: 2px 7px; border-radius: 9px; border: 1px solid var(--ink); background: repeating-linear-gradient(135deg, var(--ink) 0 1.5px, var(--panel) 1.5px 5px); }
@@ -198,10 +203,18 @@ footer { display: flex; align-items: center; gap: 14px; }
 #eqsvg .node.on text { fill: var(--panel); }
 #eqsvg .node.byp { opacity: .35; }
 #eqsvg .gnode { fill: none; stroke: var(--ink); stroke-dasharray: 2 2; }
-.bp { position: absolute; display: none; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 0 var(--line), 0 8px 20px rgb(0 0 0 / .08); padding: 5px 8px; font-family: var(--mono); font-size: 11px; white-space: nowrap; z-index: 2; }
+/* The bands, fixed below the graph. */
+.bp { flex: none; display: flex; gap: 14px; align-items: center; border-top: 1px solid var(--line); padding: 8px 12px; font-family: var(--mono); font-size: 11px; white-space: nowrap; min-height: 46px; }
+.bp .nums { display: flex; gap: 5px; align-items: center; padding-right: 14px; border-right: 1px solid var(--line); }
+.bp:not(:has(.mini)) .nums { border-right: 0; }
+.bp .num { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--ink); background: var(--panel); padding: 0; display: grid; place-items: center; font-family: var(--mono); font-size: 10px; }
+.bp .num.on { background: var(--ink); color: var(--panel); }
+.bp .num.byp { opacity: .4; }
+.bp .num.add { border: 1.5px dashed var(--dim); color: var(--dim); font-size: 12px; }
 .bp .mini { grid-column: auto; }
 .bp .v { display: flex; flex-direction: column; line-height: 1.2; }
 .bp .v small { font-size: 9px; letter-spacing: .1em; color: var(--dim); }
-.bp .pill { grid-column: auto; padding: 2px 8px; }
+.bp .pill { grid-column: auto; padding: 3px 10px; }
 .bp .x { width: 20px; height: 20px; font-size: 12px; }
+.bp .drag { cursor: ns-resize; touch-action: none; }
 .full .led { background: var(--acc); box-shadow: 0 0 8px var(--acc); }

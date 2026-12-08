@@ -316,7 +316,8 @@ fn view(args: &[String], cache: &Path) -> Result<()> {
     doc.push(".mixmaster.json");
     let saved = std::fs::read_to_string(&doc).ok().and_then(|t| night::Night::from_json(&t));
     let dir = first.parent().unwrap_or(Path::new("."));
-    let mut n = saved.unwrap_or_default();
+    // An unsaved recording starts as the app starts it, with every module off.
+    let mut n = saved.unwrap_or_else(|| night::Night { params: params::Params::fresh(), ..Default::default() });
     if n.files.is_empty() {
         n.files = vec![first.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()];
     }

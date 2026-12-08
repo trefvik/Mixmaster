@@ -246,10 +246,29 @@
   // Folding and unfolding a module animates its width, so look again when that is done.
   grid.addEventListener("transitionend", trayEdges);
 
+  // What the analysis found that a module could act on. A module that is off with something to suggest breathes
+  // its lamp. Balance suggests when the bass leans more than 1 dB to one side somewhere, Loudness when the mix is
+  // more than half a dB from the target.
+  function suggests(id) {
+    if (!V) return false;
+    const s = selSet(), sg = s ? curSeg() : segOf(0) || {};
+    if (id === "clk") return (s ? sg.found_clicks : V.found_clicks) > 0;
+    if (id === "fb") return (s ? sg.found_howls : V.found_howls) > 0;
+    if (id === "bal") {
+      const b = V.bass_before || [], i0 = s ? Math.floor(s.start / 5) : 0, i1 = s ? Math.ceil(s.end / 5) : b.length;
+      return b.slice(i0, i1).some((v) => Math.abs(v) > 1);
+    }
+    if (id === "eq") return (P.eq || []).some((b) => b.on);
+    if (id === "parts") return (N.parts || []).length > 0;
+    if (id === "lou") return Math.abs(P.target_lufs - (sg.original_lufs ?? info.integrated)) > 0.5;
+    return false;
+  }
+
   function renderMods() {
     if (!P) return;
     MODS.forEach((m) => {
       m.el.classList.toggle("off", !P[m.on]);
+      m.el.classList.toggle("has", !P[m.on] && suggests(m.id));
       const kn = m.knob, kv = kn.read(), f = ((kv ?? kn.def) - kn.min) / (kn.max - kn.min), ang = -135 + f * 270, r = 29;
       const pt = (a) => [32 + r * Math.sin((a * Math.PI) / 180), 32 - r * Math.cos((a * Math.PI) / 180)];
       // A bipolar knob draws its arc from the top, where it does nothing.
@@ -633,6 +652,8 @@
         drag.part = { id, start: a, end: b, rise: 0, fall: 0, db: 0, eq: [] };
         N.parts.push(drag.part);
         selPart = id;
+        // A part is heard as soon as it is drawn. Turning Parts on does not give a selected set its own settings.
+        if (!P.parts_on) { const ss = selSet(); (ss && ss.params ? ss.params : N.params).parts_on = true; P = ctxParams(); }
       }
       const r = Math.min(10, (b - a) / 4);
       Object.assign(drag.part, { start: a, end: b, rise: r, fall: r });
@@ -934,8 +955,8 @@
     `<div class="fhead"><span class="ttl"><span class="led"></span><span id="fTtl"></span></span>` +
     `<span class="pnav" id="fNav"><button class="nb" data-d="-1" aria-label="Previous part">‹</button><span class="pn" id="fPn"></span><button class="nb" data-d="1" aria-label="Next part">›</button></span>` +
     `<span class="finfo" id="fInfo"></span><span class="ovl" id="fOvl"></span><span class="fsp"></span>` +
-    `<button class="k" id="fClose" title="Close (Esc)" aria-label="Close">×</button></div>` +
-    `<div class="fbody" id="fBody"><svg id="eqsvg"></svg><div class="bp" id="bp"></div></div>`;
+    `<button class="key" id="fClose" title="Back to the mix (Esc)">DONE</button></div>` +
+    `<div class="fbody" id="fBody"><svg id="eqsvg"></svg></div><div class="bp" id="bp"></div>`;
   $("work").appendChild(full);
   const eqsvg = $("eqsvg"), bp = $("bp"), fBody = $("fBody");
   $("fClose").onclick = () => closeFull();
@@ -948,7 +969,7 @@
     loadSpectra();
     renderFull();
   }
-  function closeFull() { fullMode = null; app.classList.remove("fullon"); bp.style.display = "none"; }
+  function closeFull() { fullMode = null; app.classList.remove("fullon"); }
   // The set or night the bands play in, for the reference spectrum.
   function around(t) { const s = setAt(t); return s ? [s.start, s.end] : [0, info.seconds]; }
   async function loadSpectra() {
@@ -1040,24 +1061,37 @@
     bandPanel();
   }
 
-  // The selected band's shape and values, next to it.
+  // The bands, fixed below the graph: a number for each, the selected one black, and the selected band's shape and
+  // values. It stays while a node is dragged, so the values can be read as they change.
   function bandPanel() {
-    const b = bandsNow()[eqSel];
-    if (!b || eqDrag) { bp.style.display = "none"; return; }
-    const kind = b.shape.endsWith("cut") ? "cut" : b.shape.endsWith("shelf") ? "shelf" : "bell", low = b.hz < 1000;
-    const fq = (f) => (f >= 1000 ? num(f / 1000, f >= 10000 ? 1 : 2) + " kHz" : Math.round(f) + " Hz");
-    bp.innerHTML =
-      `<div class="mini">${["cut", "shelf", "bell"].map((k) => `<button data-k="${k}" class="${k === kind ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div>` +
-      `<span class="v"><small>FREQ</small>${fq(b.hz)}</span>` +
-      `<span class="v"><small>GAIN</small>${kind === "cut" ? "—" : sign(b.db) + " dB"}</span>` +
-      `<span class="v"><small>${kind === "cut" ? "SLOPE" : "Q"}</small>${kind === "cut" ? b.slope + " dB/oct" : num(b.q, 2)}</span>` +
-      `<button class="pill${b.on ? "" : " on"}" data-act="byp" title="Alt-click the node">${b.on ? "ON" : "OFF"}</button>` +
-      `<button class="x" data-act="del" title="Delete (⌫)" aria-label="Delete the band">×</button>`;
-    bp.style.display = "flex";
-    const { fx, dy } = G, w = bp.offsetWidth, h = bp.offsetHeight, H = fBody.clientHeight, W = fBody.clientWidth;
-    const nx = fx(b.hz), ny = dy(EQ.nodeDb(b));
-    bp.style.left = clamp(nx - w / 2, 6, W - w - 6) + "px";
-    bp.style.top = (ny + 18 + h < H - 4 ? ny + 18 : ny - 18 - h) + "px";
+    const list = bandsNow(), b = list[eqSel];
+    const nums = list.map((x, i) => `<button class="num${i === eqSel ? " on" : ""}${x.on ? "" : " byp"}" data-i="${i}" aria-label="Band ${i + 1}">${i + 1}</button>`).join("") +
+      `<button class="num add" data-act="add" title="Add a band" aria-label="Add a band">+</button>`;
+    let vals = "";
+    if (b) {
+      const kind = b.shape.endsWith("cut") ? "cut" : b.shape.endsWith("shelf") ? "shelf" : "bell";
+      const fq = (f) => (f >= 1000 ? num(f / 1000, f >= 10000 ? 1 : 2) + " kHz" : Math.round(f) + " Hz");
+      vals =
+        `<div class="mini">${["cut", "shelf", "bell"].map((k) => `<button data-k="${k}" class="${k === kind ? "on" : ""}">${k.toUpperCase()}</button>`).join("")}</div>` +
+        `<span class="v drag" data-act="hz" title="Drag up or down"><small>FREQ</small>${fq(b.hz)}</span>` +
+        (kind === "cut" ? `<span class="v"><small>GAIN</small>—</span>`
+          : `<span class="v drag" data-act="db" title="Drag up or down, double-click for 0"><small>GAIN</small>${sign(b.db)} dB</span>`) +
+        `<span class="v drag" data-act="q" title="Drag up or down, or scroll">` +
+        `<small>${kind === "cut" ? "SLOPE" : "Q"}</small>${kind === "cut" ? b.slope + " dB/oct" : num(b.q, 2)}</span>` +
+        `<span class="fsp"></span>` +
+        `<button class="pill${b.on ? " on" : ""}" data-act="byp" title="Alt-click the node">${b.on ? "ON" : "OFF"}</button>` +
+        `<button class="x" data-act="del" title="Delete (⌫)" aria-label="Delete the band">×</button>`;
+    }
+    bp.innerHTML = `<div class="nums">${nums}</div>${vals}`;
+    bp.querySelectorAll("[data-i]").forEach((el) => (el.onclick = () => { eqSel = +el.dataset.i; renderFull(); }));
+    bp.querySelector('[data-act="add"]').onclick = () => {
+      const l = bandsNow().map((x) => ({ ...x }));
+      l.push({ shape: "bell", hz: 1000, db: 0, q: 1, slope: 24, on: true });
+      eqSel = l.length - 1;
+      writeBands(l);
+    };
+    if (!b) return;
+    const low = b.hz < 1000;
     bp.querySelectorAll("[data-k]").forEach((el) => (el.onclick = () => edit((l) => {
       const c = l[eqSel], k = el.dataset.k;
       c.shape = k === "bell" ? "bell" : (low ? "low" : "high") + k;
@@ -1146,7 +1180,10 @@
       writeBands(list);
     }
   });
-  eqsvg.addEventListener("wheel", (e) => {
+  // The width of the selected band: Q for bells and shelves, the slope for cuts. The wheel over the editor or the
+  // panel steps it, and the value in the panel drags up and down like a knob.
+  const SLOPES = [6, 12, 18, 24, 36, 48];
+  function bandWheel(e) {
     const b = bandsNow()[eqSel];
     if (!b) return;
     e.preventDefault();
@@ -1154,14 +1191,48 @@
     edit((l) => {
       const c = l[eqSel];
       if (c.shape.endsWith("cut")) {
-        const S = [6, 12, 18, 24, 36, 48], i = Math.max(0, S.indexOf(c.slope));
-        c.slope = S[clamp(i + (up ? 1 : -1), 0, S.length - 1)];
+        const i = Math.max(0, SLOPES.indexOf(c.slope));
+        c.slope = SLOPES[clamp(i + (up ? 1 : -1), 0, SLOPES.length - 1)];
       } else {
         const k = e.shiftKey ? 1.02 : 1.1;
         c.q = clamp((c.q || 1) * (up ? k : 1 / k), 0.1, 18);
       }
     });
-  }, { passive: false });
+  }
+  eqsvg.addEventListener("wheel", bandWheel, { passive: false });
+  bp.addEventListener("wheel", (e) => { if (e.target.closest('[data-act="q"]')) bandWheel(e); }, { passive: false });
+  // The panel is drawn again on every change, so the drag follows the panel, not the value under the pointer.
+  // Each value drags like a knob: 100 px is two octaves of frequency, 10 dB of gain or a doubling of Q. Shift is finer.
+  let vDrag = null;
+  bp.addEventListener("pointerdown", (e) => {
+    const b = bandsNow()[eqSel], el = e.target.closest(".drag");
+    if (!b || !el) return;
+    vDrag = { act: el.dataset.act, y0: e.clientY, b0: { ...b }, i0: Math.max(0, SLOPES.indexOf(b.slope)) };
+    bp.setPointerCapture(e.pointerId);
+  });
+  bp.addEventListener("pointermove", (e) => {
+    if (!vDrag) return;
+    const dy = (vDrag.y0 - e.clientY) / (e.shiftKey ? 4 : 1), b0 = vDrag.b0;
+    edit((l) => {
+      const c = l[eqSel];
+      if (vDrag.act === "hz") c.hz = clamp(b0.hz * Math.pow(2, dy / 50), 20, 20000);
+      else if (vDrag.act === "db") c.db = Math.round(clampDb(b0.db + dy / 10) * 10) / 10;
+      else if (c.shape.endsWith("cut")) c.slope = SLOPES[clamp(vDrag.i0 + Math.round(dy / 16), 0, SLOPES.length - 1)];
+      else c.q = clamp((b0.q || 1) * Math.pow(2, dy / 100), 0.1, 18);
+    });
+  });
+  const vEnd = () => { vDrag = null; };
+  bp.addEventListener("pointerup", vEnd);
+  bp.addEventListener("pointercancel", vEnd);
+  bp.addEventListener("dblclick", (e) => {
+    const el = e.target.closest(".drag");
+    if (!el || !bandsNow()[eqSel]) return;
+    edit((l) => {
+      const c = l[eqSel];
+      if (el.dataset.act === "db") c.db = 0;
+      else if (el.dataset.act === "q") { if (c.shape.endsWith("cut")) c.slope = 24; else c.q = c.shape === "bell" ? 1 : 0.71; }
+    });
+  });
   window.addEventListener("resize", () => renderFull());
 
   // ---------- status, transport, A/B ----------

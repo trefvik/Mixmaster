@@ -144,6 +144,9 @@ pub struct SegView {
     pub original_lufs: f32,
     pub click_count: usize,
     pub howl_count: usize,
+    /// What the click and howl modules would take in this part, also while they are off.
+    pub found_clicks: usize,
+    pub found_howls: usize,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -256,6 +259,24 @@ pub fn stitch(a: &Analysis, plan: &Plan) -> NightView {
             }
             if std::ptr::eq(plan.seg_at(f), &plan.segs[k]) {
                 howls.push(h.clone());
+            }
+        }
+        for &t in &sv.found_click_times {
+            let f = (t as f64 * sr) as u64;
+            if f >= s.start && f < s.end {
+                sv_out.found_clicks += 1;
+            }
+            if std::ptr::eq(plan.seg_at(f), &plan.segs[k]) {
+                v.found_clicks += 1;
+            }
+        }
+        for &t in &sv.found_howl_starts {
+            let f = (t as f64 * sr) as u64;
+            if f >= s.start && f < s.end {
+                sv_out.found_howls += 1;
+            }
+            if std::ptr::eq(plan.seg_at(f), &plan.segs[k]) {
+                v.found_howls += 1;
             }
         }
         segs.push(sv_out);
