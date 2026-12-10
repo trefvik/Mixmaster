@@ -400,10 +400,10 @@
     c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
     const g = c.getContext("2d");
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const ink = css("--ink"), dim = css("--dim"), line = css("--line"), acc = css("--acc"), panel = css("--panel"), mono = css("--mono");
+    const ink = css("--ink"), dim = css("--dim"), dimText = css("--dim-text"), line = css("--line"), acc = css("--acc"), panel = css("--panel"), mono = css("--mono");
     const { s0, s1, yB } = strip(h), gh = yB - TOP, lBot = TOP + gh * 0.58, hB = gh * 0.34;
     const yL = (v) => TOP + 2 + (1 - clamp((v + 30) / 22, 0, 1)) * (lBot - TOP - 4);
-    g.font = "9px " + mono; g.fillStyle = dim; g.strokeStyle = line; g.lineWidth = 1;
+    g.font = "10px " + mono; g.fillStyle = dimText; g.strokeStyle = line; g.lineWidth = 1;
     const step = TICKS.find((s) => (s / span()) * w >= 64) || 7200;
     for (let t = Math.ceil(tv.t0 / step) * step; t <= tv.t1; t += step) {
       const x = Math.round(X(t, w)) + 0.5;
@@ -483,11 +483,11 @@
       g.beginPath(); g.roundRect(a, TAB0, Math.max(2, b - a), TAB1 - TAB0, 4); g.fill();
       g.save(); g.beginPath(); g.rect(a + 6, TAB0, Math.max(0, b - a - 12), TAB1 - TAB0); g.clip();
       g.fillStyle = on ? panel : ink;
-      g.fillText((setNo(s) + " " + (s.artist || "")).toUpperCase(), a + 6, TAB1 - 4.5);
+      g.fillText(setNo(s) + " " + (s.artist || ""), a + 6, TAB1 - 4.5);
       g.restore();
     });
-    // The parts: a strip of ramps. The selected one is lit, with handles on its corners and its full stretch shaded
-    // above. Where two parts play at once, the strip is hatched.
+    // The parts: a strip of ramps. The selected one is lit in ink, like every other selection, with handles on its
+    // corners and its full stretch shaded above. Where two parts play at once, the strip is hatched.
     g.fillStyle = css("--bg"); g.beginPath(); g.roundRect(0, s0, w, PH, 4); g.fill();
     const ps = partsByTime(), cur = curPart();
     const corners = (x) => {
@@ -497,14 +497,14 @@
     const trap = (x) => { const c = corners(x); g.beginPath(); g.moveTo(...c[0]); c.slice(1).forEach((q) => g.lineTo(...q)); g.closePath(); };
     if (cur) {
       const c = corners(cur);
-      g.fillStyle = acc; g.globalAlpha = 0.07;
+      g.fillStyle = ink; g.globalAlpha = 0.08;
       g.fillRect(c[1][0], TOP, Math.max(1, c[2][0] - c[1][0]), yB - TOP);
       g.globalAlpha = 1;
     }
     ps.forEach((x) => {
       if (X(x.end, w) < 0 || X(x.start, w) > w) return;
       trap(x);
-      g.fillStyle = x === cur ? acc : line; g.fill();
+      g.fillStyle = x === cur ? ink : line; g.fill();
       if (x !== cur) { g.strokeStyle = dim; g.lineWidth = 0.75; g.stroke(); }
     });
     if (!hatch) {
@@ -716,7 +716,7 @@
     };
     chip("FULL RECORDING", sel == null, info.files.length > 1 ? info.files.join(" · ") : info.files[0], () => select(null), "night");
     [...N.sets].sort((a, b) => a.start - b.start).forEach((s) => {
-      const name = esc(s.artist || "").toUpperCase();
+      const name = esc(s.artist || "");
       chip(`<b>${setNo(s)}</b>${name}${s.params ? '<i class="own"></i>' : ""}`, s.id === sel, clock(s.start) + " – " + clock(s.end), () => select(s.id));
     });
     // Before there are sets the key splits the recording; after, each new set starts where the last one ends.
@@ -807,7 +807,7 @@
   // ---------- small displays showing what each module is doing right now ----------
   function drawViz() {
     if (!V || !P || !info) return;
-    const ink = css("--ink"), dim = css("--dim"), line = css("--line"), acc = css("--acc"), mono = "10px " + css("--mono");
+    const ink = css("--ink"), dim = css("--dim"), dimText = css("--dim-text"), line = css("--line"), acc = css("--acc"), mono = "10px " + css("--mono");
     const bi = clamp(Math.floor(st.pos_s / 5), 0, V.bass_before.length - 1);
     MODS.forEach((m) => {
       // A module that is off hides its display, and drawing at zero size would ask for circles of negative radius.
@@ -846,7 +846,7 @@
         // and is named; switched-off howls stay faint.
         const fx = (f) => 4 + (Math.log(f / 100) / Math.log(10)) * (w - 8), base = h - 14;
         g.strokeStyle = line; g.lineWidth = 1; g.beginPath(); g.moveTo(0, base + 0.5); g.lineTo(w, base + 0.5); g.stroke();
-        g.fillStyle = dim; [100, 200, 500, 1000].forEach((f) => g.fillText(f < 1000 ? String(f) : "1k", clamp(fx(f) - 8, 0, w - 16), h - 1));
+        g.fillStyle = dimText; [100, 200, 500, 1000].forEach((f) => g.fillText(f < 1000 ? String(f) : "1k", clamp(fx(f) - 8, 0, w - 16), h - 1));
         const hs = V.howls || [], now = hs.find((x) => !x.off && st.pos_s >= x.start - 0.3 && st.pos_s <= x.end + 0.3);
         hs.forEach((x) => {
           const xx = Math.round(fx(clamp(x.hz, 100, 1000))) + 0.5;
@@ -866,9 +866,9 @@
         g.strokeRect(xl + 0.5, h - 4 - hh(-before) + 0.5, bw, hh(-before));
         g.strokeRect(xr + 0.5, h - 4 - hh(before) + 0.5, bw, hh(before));
         g.fillStyle = ink; g.fillRect(xl, h - 4 - hh(-after), bw, hh(-after));
-        g.fillStyle = acc; g.fillRect(xr, h - 4 - hh(after), bw, hh(after));
+        g.fillRect(xr, h - 4 - hh(after), bw, hh(after));
         g.fillStyle = css("--panel"); g.fillText("L", xl + 10, h - 8); g.fillText("R", xr + 10, h - 8);
-        g.fillStyle = dim;
+        g.fillStyle = dimText;
         g.fillText("BASS L−R HERE", xr + bw + 14, 14);
         g.fillStyle = ink; g.font = "12px " + css("--mono");
         g.fillText(sign(before) + " → " + sign(after) + " dB", xr + bw + 14, 34);
@@ -883,7 +883,7 @@
         }
         g.stroke();
         g.strokeStyle = ink; g.lineWidth = 1; g.beginPath(); g.moveTo(w / 2 + 0.5, 2); g.lineTo(w / 2 + 0.5, h - 2); g.stroke();
-        g.fillStyle = dim; g.fillText("±5 MIN", 2, 10);
+        g.fillStyle = dimText; g.fillText("±5 MIN", 2, 10);
         g.fillStyle = ink; g.fillText(sign(V.normalize_gain[bi] || 0) + " dB NOW", w / 2 + 6, 10);
       } else if (m.id === "eq") {
         miniCurve(g, w, h, (P.eq || []).map((b) => EQ.scaled(b, P.eq_amount)), P.eq || []);
@@ -901,9 +901,9 @@
         const sg = curSeg(), pred = sg.predicted_lufs ?? -70, orig = sg.original_lufs ?? -70;
         g.fillStyle = acc; g.fillRect(2, y, x(pred) - 2, bh + 1);
         g.fillStyle = ink; g.fillRect(x(orig) - 1, y - 4, 2, bh + 9);
-        g.fillStyle = dim; g.fillText("ORIGINAL " + num(orig) + " LUFS", 2, 10);
+        g.fillStyle = dimText; g.fillText("ORIGINAL " + num(orig) + " LUFS", 2, 10);
         const lim = st.limiter_db < -0.05;
-        g.fillStyle = lim ? acc : dim;
+        g.fillStyle = lim ? acc : dimText;
         g.fillText(lim ? "LIMITER " + num(st.limiter_db) + " dB" : "LIMITER IDLE", 2, h - 4);
       }
     });
