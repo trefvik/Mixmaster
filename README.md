@@ -54,7 +54,15 @@ A plays the original through the same limiter, lifted to the same loudness when 
 
 ## Install
 
-A built app is available under Releases on GitHub, as a DMG that runs on Macs with Apple silicon and on Intel Macs. Open it and drag Mixmaster to Applications. The app is not signed by Apple. The first time, it has to be approved under System Settings → Privacy & Security, or with `xattr -dr com.apple.quarantine /Applications/Mixmaster.app`.
+With [Homebrew](https://brew.sh):
+
+```
+brew install --cask trefvik/mixmaster/mixmaster
+```
+
+The cask removes the quarantine flag after installing, so macOS opens the app without asking for approval.
+
+A built app is also available under Releases on GitHub, as a DMG that runs on Macs with Apple silicon and on Intel Macs. Open it and drag Mixmaster to Applications. The app is not signed by Apple. The first time, it has to be approved under System Settings → Privacy & Security, or with `xattr -dr com.apple.quarantine /Applications/Mixmaster.app`.
 
 That is only needed for the first install. From 0.4.0 the app updates itself from the menu, and an update needs no new approval. Versions before 0.4.0 have to be replaced by hand once.
 

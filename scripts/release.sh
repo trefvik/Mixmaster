@@ -64,3 +64,4 @@ echo
 echo "Publish with:"
 echo "  git tag -a v$V -m \"Mixmaster $V\" && git push origin main v$V"
 echo "  gh release create v$V $OUT/* --title \"Mixmaster $V\" --notes \"...\""
+echo "  scripts/tap.sh"
