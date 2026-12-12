@@ -18,7 +18,7 @@ A recording opens with every module off, so nothing changes the sound until you 
 - **Parts:** a stretch of the recording, often one track, with its own gain and its own EQ. Each part fades in and out over ramps of its own length, so it follows a mix from one record into the next. Parts may overlap; where they do, both apply.
 - **Loudness:** lifts the whole mix to a target in LUFS, with a limiter and a ceiling in dBTP. The FOR dropdown sets both for a platform: −14 LUFS for SoundCloud (the default), Mixcloud, YouTube, Spotify, Tidal and Amazon, −15 for Deezer and −16 for Apple Music, all at −1 dBTP. Only Spotify publishes its number; the others are the levels mastering guides measure, and SoundCloud and Mixcloud get −14 since it is safe whether they turn mixes down or not.
 - **A/B:** switch between original and processed at matched loudness.
-- **Nights and sets:** open all the files a recorder split the night into, and they are joined into one timeline without a gap. Mark each DJ's set, give the night its date, promoter and location and each set its artist, and export one file per set. Each set fades in and out, is measured and lifted to the loudness target on its own, and either follows the night's settings or has its own.
+- **Nights and sets:** open all the files a recorder split the night into, and they are joined into one timeline without a gap. Mark each DJ's set, give the full recording its date, promoter and location and each set its artist, and export one file per set. Each set fades in and out, is measured and lifted to the loudness target on its own, and either follows the full recording's settings or has its own.
 - **Export:** WAV, AIFF or FLAC in 16 or 24 bit, MP3 or AAC at 192, 256 or 320 kbps. Loudness is measured in a first pass, so the target is hit. Sets are named `2026-11-28 Artist @ Promoter, Location` and tagged with artist, title, album and date.
 
 Nothing happens to the audio automatically. The analysis puts the knobs in a starting position, and everything can be switched off, adjusted and compared. The settings, details and sets are saved next to the (first) audio file as `<filename>.mixmaster.json`. The original is never touched.
@@ -37,7 +37,7 @@ A plays the original through the same limiter, lifted to the same loudness when 
 
 ## Usage
 
-- Drop a file in the window or on the app icon, press OPEN, or choose Mixmaster under Open With in Finder. WAV, FLAC, MP3, M4A and AIFF. Drop or pick all parts of a split recording at once; they are played in name order and must have the same sample rate. Opening the first part of a saved night opens all of its parts again.
+- Drop a file in the window or on the app icon, press OPEN, or choose Mixmaster under Open With in Finder. WAV, FLAC, MP3, M4A and AIFF. Drop or pick all parts of a split recording at once; they are played in name order and must have the same sample rate. Opening the first part of a saved recording opens all of its parts again.
 - Drag a knob to adjust. Hold Shift for fine adjustment. Double-click resets.
 - Cmd-Z undoes and Shift-Cmd-Z redoes, also under Edit. A step is a whole drag, or a pause in typing. Knobs, EQ bands, sets, parts, howls and the details all go back; A/B, LISTEN and MATCH LOUDNESS do not, since they are how you listen, not what you made.
 - Space plays and pauses. A and B switch between original and processed, Tab toggles.
@@ -100,10 +100,10 @@ A release is built with `scripts/release.sh "What is new"`. It builds one univer
   - `export.rs`: the export, of the whole recording or one set. WAV and MP3 are written directly, MP3 with a built-in LAME. AIFF, FLAC and AAC go via a temporary WAV and `afconvert`, which ships with macOS. 16 bit gets dither. Tags are written with lofty.
   - `pcm.rs`: decodes one file, or all parts of a split recording one after the other, into one cache on disk.
   - `limiter.rs`, `loudness.rs`.
-- `src-tauri/`: the app shell. `engine.rs` plays back in real time, `lib.rs` holds the commands the UI calls, `update.rs` is the update from the app menu.
+- `src-tauri/`: the app shell. `engine.rs` plays back in real time, `lib.rs` holds the commands the UI calls and keeps the open session through an update, `update.rs` is the update from the app menu.
 - `ui/`: the UI in plain HTML, CSS and JavaScript. The modules have a fixed height, and the timeline takes the rest. The window's maximum and minimum height are set in `src-tauri/tauri.conf.json` and must follow if the modules change height.
 - `scripts/release.sh`: builds the universal release, with the DMG and a signed update. `scripts/notices.py` writes the third-party notices.
-- `design/`: the icon, the background of the DMG window, and the scripts that draw them. The background is written to `src-tauri/dmg/`.
+- `design/`: the icon, the background of the DMG window, and the scripts that draw them, plus the screenshot and the signal path in this README. The background is written to `src-tauri/dmg/`.
 
 ## Third-party licences
 
