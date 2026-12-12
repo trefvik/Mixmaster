@@ -326,6 +326,7 @@
   }
   function queue() {
     dirty = true;
+    if (!undoing) noteChange();
     if (!pushing) push();
   }
   async function push() {
@@ -346,6 +347,77 @@
     renderMods(); renderSets(); renderCard(); renderStats();
     if (fullMode === "set") { eqSel = -1; loadSpectra(); }
     queue();
+  }
+
+  // ---------- undo and redo ----------
+  // Each step is the night as it was, and the set and part that were selected when it changed. A drag is one
+  // step from press to release, and typing or a run of keys is one step once it pauses. How you listen is not a
+  // step.
+  let undos = [], redos = [], base = null, pending = false, stepTimer = null, pressed = false, undoing = false, shownHist = "";
+  const snapshot = () => JSON.stringify(N, (k, v) => (MONITOR.includes(k) ? undefined : v));
+  function resetHistory() {
+    undos = []; redos = []; pending = false; clearTimeout(stepTimer);
+    base = N ? snapshot() : null;
+    showHistory();
+  }
+  function noteChange() {
+    pending = true;
+    clearTimeout(stepTimer);
+    stepTimer = setTimeout(() => { if (!pressed) commit(); }, 400);
+    showHistory();
+  }
+  function commit() {
+    clearTimeout(stepTimer);
+    pending = false;
+    const now = N && base != null ? snapshot() : base;
+    if (now !== base) {
+      undos.push({ n: base, sel, part: selPart });
+      if (undos.length > 200) undos.shift();
+      redos = []; base = now;
+    }
+    showHistory();
+  }
+  window.addEventListener("pointerdown", () => { pressed = true; }, true);
+  const release = () => { pressed = false; if (pending) commit(); };
+  window.addEventListener("pointerup", release, true);
+  window.addEventListener("pointercancel", release, true);
+  function step(from, to) {
+    if (!N || exporting) return;
+    // A field being typed in is finished first, so what was typed is the step undone.
+    const a = document.activeElement;
+    if (a && a.matches && a.matches("input")) a.blur();
+    commit();
+    const s = from.pop();
+    if (!s) return;
+    to.push({ n: base, sel: s.sel, part: s.part });
+    const mon = {};
+    MONITOR.forEach((k) => (mon[k] = N.params[k]));
+    N = JSON.parse(s.n);
+    Object.assign(N.params, mon);
+    N.parts = N.parts || [];
+    base = s.n;
+    const moved = sel !== s.sel || selPart !== s.part;
+    sel = N.sets.some((x) => x.id === s.sel) ? s.sel : null;
+    selPart = N.parts.some((x) => x.id === s.part) ? s.part : null;
+    P = ctxParams();
+    staticLayer = null;
+    if (fullMode) {
+      if (fullMode === "part" && !curPart()) closeFull();
+      else { if (eqSel >= bandsNow().length) eqSel = -1; if (moved) loadSpectra(); else renderFull(); }
+    }
+    renderMods(); renderSets(); renderCard(); renderStats();
+    undoing = true; queue(); undoing = false;
+    showHistory();
+  }
+  const undo = () => step(undos, redos);
+  const redo = () => step(redos, undos);
+  // The Edit menu's items are greyed out when there is nothing to undo or redo. A change not yet made a step
+  // counts, so Cmd-Z right after it reaches the page.
+  function showHistory() {
+    const u = !!(undos.length || pending), r = !!redos.length, h = u + "," + r;
+    if (h === shownHist) return;
+    shownHist = h;
+    invoke("history", { undo: u, redo: r }).catch(() => {});
   }
 
   // ---------- timeline ----------
@@ -1338,6 +1410,7 @@
   function openPaths(paths) {
     closeFull();
     info = null; V = null; P = null; N = null; NV = null; sel = null; selPart = null; shownError = null;
+    resetHistory();
     app.classList.add("busy", "empty");
     $("dropText").textContent = "Reading audio";
     $("dropSub").textContent = paths.length > 1 ? paths.length + " files" : paths[0].split("/").pop();
@@ -1435,11 +1508,15 @@
     st = { pos_s: 0, playing: false, peak_l: 0, peak_r: 0, limiter_db: 0 };
     app.classList.remove("busy", "empty");
     $("abA").classList.remove("on"); $("abB").classList.add("on");
+    resetHistory();
     renderMods(); renderStats(); renderSets(); renderCard();
     trayHeight();
     toast(info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
   });
   listen("failed", (e) => fail(String(e.payload)));
+  // Undo and Redo in the Edit menu, and their shortcuts.
+  listen("undo", () => info && undo());
+  listen("redo", () => info && redo());
   listen("notice", (e) => toast(e.payload.text, e.payload.sticky));
   listen("exported_sets", (e) => {
     const r = e.payload;

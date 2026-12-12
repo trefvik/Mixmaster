@@ -1,5 +1,6 @@
 //! The Tauri shell: the commands the UI calls, and the session holding file, analysis and audio engine.
 
+mod edit;
 pub mod engine;
 mod update;
 
@@ -424,10 +425,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
-        .menu(update::menu)
+        .menu(|app| {
+            let menu = update::menu(app)?;
+            edit::add(app, &menu)?;
+            Ok(menu)
+        })
         .on_menu_event(|app, event| {
             if event.id() == update::MENU_ID {
                 update::check(app.clone(), true);
+            } else {
+                edit::clicked(app, event.id().as_ref());
             }
         })
         .setup(|_app| {
@@ -449,7 +456,8 @@ pub fn run() {
             status,
             export_file,
             export_plan,
-            export_sets
+            export_sets,
+            edit::history
         ])
         .build(tauri::generate_context!())
         .expect("could not start Mixmaster")

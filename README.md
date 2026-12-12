@@ -39,6 +39,7 @@ A plays the original through the same limiter, lifted to the same loudness when 
 
 - Drop a file in the window or on the app icon, press OPEN, or choose Mixmaster under Open With in Finder. WAV, FLAC, MP3, M4A and AIFF. Drop or pick all parts of a split recording at once; they are played in name order and must have the same sample rate. Opening the first part of a saved night opens all of its parts again.
 - Drag a knob to adjust. Hold Shift for fine adjustment. Double-click resets.
+- Cmd-Z undoes and Shift-Cmd-Z redoes, also under Edit. A step is a whole drag, or a pause in typing. Knobs, EQ bands, sets, parts, howls and the details all go back; A/B, LISTEN and MATCH LOUDNESS do not, since they are how you listen, not what you made.
 - Space plays and pauses. A and B switch between original and processed, Tab toggles.
 - The arrow keys jump 10 seconds, or one minute with Shift. Click the timeline to jump.
 - Modules that are off fold down, and the row scrolls sideways when it does not fit.
