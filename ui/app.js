@@ -611,6 +611,7 @@
     const c = $("tl");
     const [g, w, h] = fit(c);
     g.clearRect(0, 0, w, h);
+    placeHint(w, h);
     if (!V || !info) return;
     if (!staticLayer || staticLayer.width !== c.width) staticLayer = drawStatic(w, h);
     g.drawImage(staticLayer, 0, 0, w, h);
@@ -620,7 +621,28 @@
     g.beginPath(); g.moveTo(x, TOP - 2); g.lineTo(x, strip(h).s1); g.stroke();
     g.fillStyle = css("--ink"); g.beginPath(); g.moveTo(x - 4, TOP - 3); g.lineTo(x + 4, TOP - 3); g.lineTo(x, TOP + 3); g.fill();
   }
+  // The words in the parts strip stay until the first part exists. After that they show only while the pointer is
+  // over an empty stretch of the strip that is wide enough for them.
+  let stripX = null;
+  function placeHint(w, h) {
+    const el = $("tlHint");
+    let show = false, cx = w / 2;
+    if (V && info && !drag) {
+      const ps = partsByTime();
+      if (!ps.length) show = true;
+      else if (stripX != null) {
+        const t = tv.t0 + (stripX / w) * span();
+        let a = 0, b = info.seconds;
+        ps.forEach((p) => { if (p.end <= t) a = Math.max(a, p.end); if (p.start >= t) b = Math.min(b, p.start); });
+        const xa = Math.max(0, X(a, w)), xb = Math.min(w, X(b, w)), tw = el.offsetWidth;
+        if (xb - xa > tw + 24) { show = true; cx = clamp(stripX, xa + tw / 2 + 12, xb - tw / 2 - 12); }
+      }
+    }
+    el.classList.toggle("on", show);
+    if (show) { el.style.left = $("tl").offsetLeft + cx + "px"; el.style.top = $("tl").offsetTop + strip(h).s0 + "px"; }
+  }
   const tl = $("tl");
+  tl.addEventListener("pointerleave", () => { stripX = null; });
   const seekTo = (s) => { s = clamp(s, 0, info.seconds); st.pos_s = s; invoke("seek", { seconds: s }); };
   const tAt = (e) => { const r = tl.getBoundingClientRect(); return tv.t0 + ((e.clientX - r.left) / r.width) * span(); };
   const pxT = (px) => (px / tl.getBoundingClientRect().width) * span();
@@ -723,6 +745,7 @@
   tl.onpointermove = (e) => {
     if (!drag) {
       const k = hit(e).kind;
+      stripX = k === "strip" ? e.clientX - tl.getBoundingClientRect().left : null;
       tl.style.cursor = k === "edge" || k === "phandle" ? "ew-resize" : k === "howl" || k === "tab" ? "pointer" : k === "part" ? "grab" : "crosshair";
       return;
     }

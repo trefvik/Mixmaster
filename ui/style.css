@@ -60,6 +60,9 @@ button { font: inherit; color: inherit; cursor: pointer; }
 /* The modules have a fixed height. The timeline takes whatever height is left, and the window has a cap in tauri.conf.json. */
 .tl { flex: 1; min-height: 110px; position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 #tl { position: absolute; left: 12px; top: 10px; width: calc(100% - 24px); height: calc(100% - 18px); cursor: crosshair; }
+/* Words in the empty parts strip. Placed by drawTL, which also says when they show. */
+.tl .hint { position: absolute; left: 0; top: 0; height: 18px; line-height: 18px; white-space: nowrap; pointer-events: none; transform: translateX(-50%); opacity: 0; transition: opacity .15s; }
+.tl .hint.on { opacity: 1; }
 
 /* The tray: modules side by side in the order the audio goes through them. It scrolls sideways when they do not
    fit, and a module that is off folds down to its name and switch. */
