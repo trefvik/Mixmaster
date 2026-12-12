@@ -50,7 +50,7 @@ A plays the original through the same limiter, lifted to the same loudness when 
 - SPLIT INTO SETS makes the first set, and `+ NEXT SET` adds one from where the last one ends. Drag its edges on the timeline; they snap to the playhead and to other sets, Alt drags freely. With a set selected, `I` and `O` put its start and end at the playhead, and `[` and `]` jump to them. Sets may overlap, so a handover can be in both files.
 - FULL RECORDING is the first chip, and its card in the tray holds the date, promoter and location; with a set selected the card holds its artist and fades. Turning a knob while a set is selected gives that set its own settings (a dot on its chip); FOLLOW FULL in the card makes it follow the full recording again.
 - The button next to EXPORT picks format and quality. The choice is remembered for next time. With sets, EXPORT asks for a folder and writes one file per set; without sets it writes the whole recording as before.
-- Mixmaster → Check for Updates… fetches a newer version, installs it and restarts the app.
+- Mixmaster → Check for Updates… fetches a newer version, installs it and restarts the app. The open mix comes back where it was, with the playhead, zoom and selection; undo history starts over. If the update did not change how audio is read and analysed, the mix is back at once instead of being analysed again.
 
 ## Install
 

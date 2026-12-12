@@ -7,6 +7,7 @@ mod update;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mixmaster_core::analysis::{self, Analysis};
 use mixmaster_core::export;
@@ -14,12 +15,14 @@ use mixmaster_core::loudness;
 use mixmaster_core::night::{self, Deriver, Night, NightView};
 use mixmaster_core::params::Params;
 use mixmaster_core::pcm::{self, Pcm};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct Session {
     /// The files of the night in playing order. The night is saved next to the first.
     files: Vec<PathBuf>,
+    /// Frames in each file.
+    parts: Vec<usize>,
     pcm: Arc<Pcm>,
     analysis: Arc<Analysis>,
     night: Night,
@@ -36,6 +39,113 @@ struct AppState {
     busy: Arc<Mutex<bool>>,
     exporting: Arc<AtomicBool>,
     opened: Mutex<Opened>,
+    /// The session kept by an update, until the files are opened again.
+    resume: Mutex<Option<Resume>>,
+    /// How the page was looking at the session when an update asked. None until it answers.
+    view: Mutex<Option<serde_json::Value>>,
+    /// Set when an update restarts the app, so the decoded audio is not deleted on the way out.
+    keep_cache: AtomicBool,
+}
+
+/// What an update keeps of the open session, so the app opens it again where it was after the restart. The decoded
+/// audio and the analysis are used again if the files and the code that made them are the same.
+#[derive(Serialize, Deserialize)]
+struct Resume {
+    files: Vec<PathBuf>,
+    /// Size and modification time of each file.
+    stamps: Vec<(u64, u128)>,
+    /// The core's fingerprint, `mixmaster_core::BUILD`, of the build that decoded and analysed.
+    core: String,
+    sr: u32,
+    /// Frames in each file.
+    parts: Vec<usize>,
+    /// The page's own state: playhead, zoom, selection and A/B. Only the page reads it.
+    view: Option<serde_json::Value>,
+}
+
+#[derive(Serialize, Clone)]
+struct Resumed {
+    version: String,
+    view: Option<serde_json::Value>,
+}
+
+const RESUME: &str = "resume.json";
+const ANALYSIS: &str = "analysis.json";
+const PCM: &str = "pcm.f32";
+
+fn stamps(files: &[PathBuf]) -> Vec<(u64, u128)> {
+    files
+        .iter()
+        .map(|p| {
+            let m = std::fs::metadata(p).ok();
+            let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            (m.map_or(0, |m| m.len()), t.map_or(0, |t| t.as_nanos()))
+        })
+        .collect()
+}
+
+/// Called by an update once it is installed, right before the restart. Asks the page how it is looking at the
+/// session, then saves that with the analysis and keeps the decoded audio. False if no file is open.
+fn keep_session(app: &AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    if state.session.lock().unwrap().is_none() {
+        return false;
+    }
+    *state.view.lock().unwrap() = None;
+    let _ = app.emit("keep", ());
+    let until = Instant::now() + Duration::from_secs(1);
+    while state.view.lock().unwrap().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let Ok(dir) = app.path().app_cache_dir() else { return false };
+    let g = state.session.lock().unwrap();
+    let Some(s) = g.as_ref() else { return false };
+    let r = Resume {
+        files: s.files.clone(),
+        stamps: stamps(&s.files),
+        core: mixmaster_core::BUILD.into(),
+        sr: s.pcm.sr,
+        parts: s.parts.clone(),
+        view: state.view.lock().unwrap().take(),
+    };
+    let saved = serde_json::to_vec(&*s.analysis)
+        .ok()
+        .and_then(|a| std::fs::write(dir.join(ANALYSIS), a).ok())
+        .and_then(|_| serde_json::to_vec(&r).ok())
+        .and_then(|t| std::fs::write(dir.join(RESUME), t).ok())
+        .is_some();
+    if saved {
+        state.keep_cache.store(true, Ordering::Relaxed);
+    }
+    saved
+}
+
+/// The page's answer to "keep": how it is looking at the session.
+#[tauri::command]
+fn keep_view(state: State<'_, AppState>, view: serde_json::Value) {
+    *state.view.lock().unwrap() = Some(view);
+}
+
+/// Reads what an update kept, and removes it, so it is only used for the first start after the update.
+fn load_resume(dir: &Path) -> Option<Resume> {
+    let t = std::fs::read(dir.join(RESUME)).ok();
+    let _ = std::fs::remove_file(dir.join(RESUME));
+    t.and_then(|t| serde_json::from_slice(&t).ok())
+}
+
+/// The decoded audio and analysis an update kept, if they are still right for `files`.
+fn kept(dir: &Path, r: &Resume, files: &[PathBuf]) -> Option<(Arc<Pcm>, Analysis)> {
+    let frames: usize = r.parts.iter().sum();
+    let fits = r.files == files
+        && r.stamps == stamps(files)
+        && r.core == mixmaster_core::BUILD
+        && std::fs::metadata(dir.join(PCM)).ok()?.len() == frames as u64 * 8;
+    if !fits {
+        return None;
+    }
+    let an: Analysis = serde_json::from_slice(&std::fs::read(dir.join(ANALYSIS)).ok()?).ok()?;
+    let pcm = Pcm::open(&dir.join(PCM), r.sr).ok()?;
+    (an.sr == r.sr && an.frames == pcm.frames).then(|| (Arc::new(pcm), an))
 }
 
 /// Files Finder asks the app to open. They can arrive before the page is listening, so they wait here until it asks.
@@ -74,6 +184,8 @@ struct Ready {
     /// Loudness per 100 ms in half dB, for drawing the timeline close up.
     env: Vec<i16>,
     restored: bool,
+    /// Set when an update restarted the app with this session open.
+    resumed: Option<Resumed>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +247,7 @@ fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) ->
     }
     let session = state.session.clone();
     let busy = state.busy.clone();
+    let resume = state.resume.lock().unwrap().take();
     std::thread::spawn(move || {
         let result = (|| -> Result<Ready, String> {
             // Drop the previous session first, so the cache can be overwritten.
@@ -142,18 +255,31 @@ fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) ->
             let (files, saved) = night_files(&paths);
             let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let cache = dir.join("pcm.f32");
-            let a1 = app.clone();
-            let (sr, parts) = pcm::decode_many(&files, &cache, &move |f| {
-                let _ = a1.emit("progress", Progress { stage: "Reading audio".into(), frac: f });
-            })
-            .map_err(|e| format!("Could not read the file: {e}"))?;
-            let pcm = Arc::new(Pcm::open(&cache, sr).map_err(|e| e.to_string())?);
-            let a2 = app.clone();
-            let an = analysis::analyse(&pcm, &move |f| {
-                let _ = a2.emit("progress", Progress { stage: "Analysing".into(), frac: f });
-            })
-            .map_err(|e| format!("The analysis failed: {e}"))?;
+            let resume = resume.filter(|r| r.files == files);
+            let reused = resume.as_ref().and_then(|r| kept(&dir, r, &files));
+            if resume.is_some() {
+                let how = if reused.is_some() { "with the kept analysis" } else { "analysing again" };
+                eprintln!("mixmaster: opening the session the update kept, {how}");
+            }
+            let _ = std::fs::remove_file(dir.join(ANALYSIS));
+            let (sr, parts, pcm, an) = match reused {
+                Some((pcm, an)) => (pcm.sr, resume.as_ref().unwrap().parts.clone(), pcm, an),
+                None => {
+                    let cache = dir.join(PCM);
+                    let a1 = app.clone();
+                    let (sr, parts) = pcm::decode_many(&files, &cache, &move |f| {
+                        let _ = a1.emit("progress", Progress { stage: "Reading audio".into(), frac: f });
+                    })
+                    .map_err(|e| format!("Could not read the file: {e}"))?;
+                    let pcm = Arc::new(Pcm::open(&cache, sr).map_err(|e| e.to_string())?);
+                    let a2 = app.clone();
+                    let an = analysis::analyse(&pcm, &move |f| {
+                        let _ = a2.emit("progress", Progress { stage: "Analysing".into(), frac: f });
+                    })
+                    .map_err(|e| format!("The analysis failed: {e}"))?;
+                    (sr, parts, pcm, an)
+                }
+            };
             let analysis = Arc::new(an);
             let names: Vec<String> = files.iter().map(|p| file_name(p)).collect();
             let restored = saved.is_some();
@@ -195,9 +321,10 @@ fn open_files(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) ->
                 nview,
                 env,
                 restored,
+                resumed: resume.map(|r| Resumed { version: app.package_info().version.to_string(), view: r.view }),
             };
             *session.lock().unwrap() =
-                Some(Session { files, pcm, analysis, night, selected: None, listen_b: true, deriver, engine });
+                Some(Session { files, parts, pcm, analysis, night, selected: None, listen_b: true, deriver, engine });
             Ok(ready)
         })();
         *busy.lock().unwrap() = false;
@@ -412,6 +539,10 @@ fn initial_files(state: State<AppState>) -> Vec<String> {
     if !paths.is_empty() {
         return paths;
     }
+    // The session an update restarted with.
+    if let Some(r) = state.resume.lock().unwrap().as_ref() {
+        return r.files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    }
     std::env::var("MIXMASTER_OPEN")
         .ok()
         .or_else(|| std::env::args().nth(1))
@@ -438,10 +569,23 @@ pub fn run() {
             }
         })
         .setup(|_app| {
-            // Development builds can run the whole update without the question, to test it unattended.
+            if let Ok(dir) = _app.path().app_cache_dir() {
+                *_app.state::<AppState>().resume.lock().unwrap() = load_resume(&dir);
+            }
+            // Development builds can run the whole update without the question, to test it unattended. With
+            // MIXMASTER_OPEN as well, the file is opened first, to test that the update keeps the session.
             #[cfg(debug_assertions)]
             if std::env::var_os("MIXMASTER_UPDATE_NOW").is_some() {
-                update::check(_app.handle().clone(), false);
+                let app = _app.handle().clone();
+                std::thread::spawn(move || {
+                    if std::env::var_os("MIXMASTER_OPEN").is_some() {
+                        while app.state::<AppState>().session.lock().unwrap().is_none() {
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                        std::thread::sleep(Duration::from_secs(3));
+                    }
+                    update::check(app, false);
+                });
             }
             Ok(())
         })
@@ -449,6 +593,7 @@ pub fn run() {
             spectrum,
             initial_files,
             open_files,
+            keep_view,
             set_night,
             set_listen,
             transport,
@@ -480,12 +625,17 @@ pub fn run() {
                     }
                 }
             }
-            // The cache is several gigabytes for a long mix. Clean it up when the app quits.
+            // The cache is several gigabytes for a long mix. Clean it up when the app quits, unless an update
+            // keeps it for the restart.
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<AppState>();
                 *state.session.lock().unwrap() = None;
-                if let Ok(dir) = app.path().app_cache_dir() {
-                    let _ = std::fs::remove_file(dir.join("pcm.f32"));
+                if !state.keep_cache.load(Ordering::Relaxed) {
+                    if let Ok(dir) = app.path().app_cache_dir() {
+                        for f in [PCM, ANALYSIS, RESUME] {
+                            let _ = std::fs::remove_file(dir.join(f));
+                        }
+                    }
                 }
             }
         });

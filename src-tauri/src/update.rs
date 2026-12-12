@@ -111,5 +111,8 @@ fn run(app: &AppHandle, ask: bool) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     eprintln!("mixmaster: update {} is installed, restarting", update.version);
     notice(app, "Restarting", true);
+    if crate::keep_session(app) {
+        eprintln!("mixmaster: the open session is kept for the restart");
+    }
     app.restart()
 }

@@ -1511,8 +1511,21 @@
     resetHistory();
     renderMods(); renderStats(); renderSets(); renderCard();
     trayHeight();
-    toast(info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
+    const r = info.resumed;
+    if (r) resume(r.view || {});
+    toast(r ? `Updated to Mixmaster ${r.version}` : info.restored ? "Settings from your last session are restored" : "The analysis is a starting point. Adjust until it sounds right.");
   });
+  // An update restarts the app. It asks first how the session is being looked at, and the page is put back that way.
+  listen("keep", () => {
+    if (info) invoke("keep_view", { view: { pos: st.pos_s, t0: tv.t0, t1: tv.t1, sel, part: selPart, b: listenB } }).catch(() => {});
+  });
+  function resume(v) {
+    if (Number.isFinite(v.t0) && Number.isFinite(v.t1)) setView(v.t0, v.t1);
+    if (Number.isFinite(v.pos)) seekTo(v.pos);
+    if (v.b === false) setListen(false);
+    if (N.parts.some((x) => x.id === v.part)) selectPart(v.part);
+    if (N.sets.some((x) => x.id === v.sel)) { undoing = true; select(v.sel); undoing = false; }
+  }
   listen("failed", (e) => fail(String(e.payload)));
   // Undo and Redo in the Edit menu, and their shortcuts.
   listen("undo", () => info && undo());
